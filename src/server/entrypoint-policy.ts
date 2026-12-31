@@ -1,0 +1,189 @@
+import 'server-only';
+
+export type AccessPolicy = 'public' | 'signed-in';
+
+export interface Identity {
+  userId: string | null;
+}
+
+type ReadIdentity = () => Promise<Identity>;
+export interface OperationInput {
+  params: Record<string, string | string[]>;
+  query: Record<string, string>;
+  body: unknown;
+  /** The body exactly as it arrived, for checking a signature. */
+  rawBody?: string;
+  request?: Request;
+}
+
+/** A result that also sets a cookie, such as a guest's sign-in. */
+export class CookieResult<Result> {
+  constructor(
+    readonly body: Result,
+    readonly cookie: string
+  ) {}
+}
+
+type Operation<Result> = (input: OperationInput, identity: Identity) => Promise<Result>;
+
+const anonymous: Identity = { userId: null };
+const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
+const maxBodyBytes = 64 * 1024;
+const maxQueryLength = 8 * 1024;
+const responseHeaders = {
+  'Cache-Control': 'no-store',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'X-Content-Type-Options': 'nosniff'
+};
+
+const errorMessages = {
+  400: 'Bad request',
+  401: 'Unauthorized',
+  403: 'Forbidden',
+  404: 'Not found',
+  409: 'Conflict',
+  413: 'Request body too large',
+  414: 'Query string too long',
+  415: 'Expected an application/json request body',
+  429: 'Too many attempts',
+  500: 'Internal server error',
+  503: 'Service unavailable'
+} as const;
+
+export class OperationError extends Error {
+  constructor(
+    readonly status: 400 | 403 | 404 | 409 | 429 | 503,
+    message?: string
+  ) {
+    super(message ?? errorMessages[status]);
+  }
+}
+
+function errorResponse(status: keyof typeof errorMessages): Response {
+  return Response.json({ error: errorMessages[status] }, { status, headers: responseHeaders });
+}
+
+async function authorize(policy: AccessPolicy, readIdentity: ReadIdentity) {
+  if (policy === 'public') return { identity: anonymous } as const;
+  if (policy !== 'signed-in') {
+    throw new Error('Unknown access policy');
+  }
+
+  const identity = await readIdentity();
+  if (!identity.userId) return { status: 401 } as const;
+  return { identity } as const;
+}
+
+function isAllowedBrowserRequest(request: Request): boolean {
+  const site = request.headers.get('Sec-Fetch-Site');
+  if (site === 'cross-site' || site === 'same-site') return false;
+
+  // Cross-origin browser code cannot set this header without CORS permission.
+  return safeMethods.has(request.method) || request.headers.get('X-ExpoOS-Request') === '1';
+}
+
+async function readJsonBody(
+  request: Request
+): Promise<{ body: unknown; rawBody?: string } | { status: 400 | 413 | 415 }> {
+  if (request.body === null) return { body: undefined };
+  if (safeMethods.has(request.method)) return { status: 400 };
+
+  const mediaType = request.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase();
+  if (mediaType !== 'application/json') return { status: 415 };
+  const contentLength = Number(request.headers.get('Content-Length'));
+  if (contentLength > maxBodyBytes) return { status: 413 };
+
+  const reader = request.body.getReader();
+  const bytes = new Uint8Array(maxBodyBytes);
+  let offset = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      if (offset + chunk.value.byteLength > maxBodyBytes) {
+        void reader.cancel().catch(() => {});
+        return { status: 413 };
+      }
+      bytes.set(chunk.value, offset);
+      offset += chunk.value.byteLength;
+    }
+    const rawBody = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset));
+    const body: unknown = JSON.parse(rawBody);
+    return { body, rawBody };
+  } catch {
+    return { status: 400 };
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export function createEntrypoints(
+  readIdentity: ReadIdentity,
+  reportUnexpectedError?: (operationName: string) => void
+) {
+  function defineRoute<Result>(policy: AccessPolicy, operation: Operation<Result>) {
+    return async function handle(
+      request: Request,
+      context?: { params: Promise<Record<string, string | string[]>> }
+    ): Promise<Response> {
+      try {
+        if (policy !== 'public' && !isAllowedBrowserRequest(request)) return errorResponse(403);
+        const access = await authorize(policy, readIdentity);
+        if (access.status) return errorResponse(access.status);
+
+        const url = new URL(request.url);
+        if (url.search.length > maxQueryLength) return errorResponse(414);
+        const entries = [...url.searchParams];
+        const query = Object.fromEntries(entries);
+        if (Object.keys(query).length !== entries.length) return errorResponse(400);
+
+        const rawAuth = policy === 'public' && url.pathname.startsWith('/api/auth/');
+        if (
+          rawAuth &&
+          request.method === 'POST' &&
+          !request.headers.get('content-type')?.startsWith('application/json')
+        )
+          return errorResponse(415);
+        const payload = await readJsonBody(rawAuth ? request.clone() : request);
+        if ('status' in payload) return errorResponse(payload.status);
+
+        const { body, rawBody } = payload;
+        const input = { params: (await context?.params) ?? {}, query, body, rawBody, request };
+        const result = await operation(input, access.identity);
+        if (result instanceof Response && policy === 'public') return result;
+        if (result instanceof Uint8Array) {
+          return new Response(Uint8Array.from(result), {
+            headers: { ...responseHeaders, 'Content-Type': 'image/webp' }
+          });
+        }
+        if (result instanceof CookieResult) {
+          return Response.json(result.body, {
+            headers: { ...responseHeaders, 'Set-Cookie': result.cookie }
+          });
+        }
+        return Response.json(result, { headers: responseHeaders });
+      } catch (error) {
+        if (error instanceof OperationError) {
+          return Response.json(
+            { error: error.message },
+            { status: error.status, headers: responseHeaders }
+          );
+        }
+        reportUnexpectedError?.(operation.name);
+        return errorResponse(500);
+      }
+    };
+  }
+
+  async function runAction<Result>(
+    policy: Exclude<AccessPolicy, 'public'>,
+    operation: Operation<Result>,
+    input: unknown
+  ): Promise<Result> {
+    const access = await authorize(policy, readIdentity);
+    if (access.status) throw new Error(errorMessages[access.status]);
+    return operation({ params: {}, query: {}, body: input }, access.identity);
+  }
+
+  return { defineRoute, runAction };
+}
