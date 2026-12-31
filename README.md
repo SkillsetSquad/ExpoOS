@@ -69,7 +69,7 @@ We welcome contributions from event organizers, developers, and companies runnin
 - **Developers** — Fork the repository, make your changes, and open a pull request. Include the problem you solved and how you tested it. Run `bun run check` for lint, type checks, and tests, and `bun run build` for a production build.
 - **Teams using ExpoOS** — If you build something another event could use, please send it back as a pull request so we can review it and merge it into ExpoOS.
 
-For larger changes, start a discussion in an issue so we can work out the approach together.
+See the [contributor guide](CONTRIBUTING.md) for issue reports, local development, and pull requests. For larger changes, start a discussion in an issue so we can work out the approach together.
 
 ## Credits and license
 
