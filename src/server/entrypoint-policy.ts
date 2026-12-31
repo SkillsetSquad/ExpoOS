@@ -92,7 +92,8 @@ function isAllowedBrowserRequest(request: Request): boolean {
 
 async function readBody(
   request: Request,
-  multipart: boolean
+  multipart: boolean,
+  limit: number
 ): Promise<{ body: unknown; rawBody?: string } | { status: 400 | 413 | 415 }> {
   if (request.body === null) return { body: undefined };
   if (safeMethods.has(request.method)) return { status: 400 };
@@ -100,7 +101,6 @@ async function readBody(
   const mediaType = request.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase();
   if (mediaType !== (multipart ? 'multipart/form-data' : 'application/json'))
     return { status: 415 };
-  const limit = multipart ? maxUploadBytes : maxBodyBytes;
   const contentLength = Number(request.headers.get('Content-Length'));
   if (contentLength > limit) return { status: 413 };
 
@@ -141,7 +141,8 @@ export function createEntrypoints(
   function defineRoute<Result>(
     policy: AccessPolicy,
     operation: Operation<Result>,
-    format: 'json' | 'multipart' = 'json'
+    format: 'json' | 'multipart' = 'json',
+    multipartLimit = maxUploadBytes
   ) {
     return async function handle(
       request: Request,
@@ -165,7 +166,12 @@ export function createEntrypoints(
           !request.headers.get('content-type')?.startsWith('application/json')
         )
           return errorResponse(415);
-        const payload = await readBody(rawAuth ? request.clone() : request, format === 'multipart');
+        const multipart = format === 'multipart';
+        const payload = await readBody(
+          rawAuth ? request.clone() : request,
+          multipart,
+          multipart ? multipartLimit : maxBodyBytes
+        );
         if ('status' in payload) {
           if (payload.status === 415)
             return Response.json(

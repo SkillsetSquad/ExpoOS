@@ -18,7 +18,7 @@ import {
   manageInvitation,
   newInvitationLink
 } from '@/features/workspace/invitations';
-import { readImage, saveImage } from '@/features/workspace/event-media';
+import { createEventWithImages, readImage, saveImage } from '@/features/workspace/event-media';
 import { changeMembership } from '@/features/workspace/members';
 import { organizationId } from '@/features/workspace/model';
 import { publicEvent } from '@/features/workspace/public-event';
@@ -840,6 +840,43 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
     await saveEvent('owner', { ...draft, revision: 2, managerId }, a.id);
     await changeMembership('owner', managerId, 1);
     assert.equal((await db.event.findUniqueOrThrow({ where: { id: a.id } })).managerId, null);
+  });
+
+  database('create-event branding is saved atomically with the event', async (db) => {
+    await createOwner(db);
+    await createUser(db, 'staff');
+    await db.membership.create({ data: { organizationId, userId: 'staff', role: 'STAFF' } });
+    const form = new FormData();
+    form.set(
+      'details',
+      JSON.stringify({
+        name: 'Event with branding',
+        status: 'PUBLISHED',
+        startDate: '2027-02-01',
+        endDate: '2027-02-02'
+      })
+    );
+    const png = await sharp({ create: { width: 12, height: 12, channels: 3, background: 'red' } })
+      .png()
+      .toBuffer();
+    const image = new Blob([Uint8Array.from(png)], { type: 'image/png' });
+    form.set('logo', image, 'logo.png');
+    form.set('banner', new Blob(['invalid']), 'bad.png');
+    await assert.rejects(createEventWithImages('staff', form), { status: 403 });
+    await assert.rejects(createEventWithImages('owner', form), { status: 400, message: /Banner/ });
+    assert.equal(await db.event.count(), 0);
+    assert.equal(await db.eventImage.count(), 0);
+
+    form.set('banner', image, 'banner.png');
+    const saved = await createEventWithImages('owner', form);
+    assert.equal(saved.revision, 0);
+    for (const kind of ['logo', 'banner']) {
+      assert.equal(
+        (await sharp(await readImage('owner', saved.id, kind)).metadata()).format,
+        'webp'
+      );
+      assert.equal((await publicEvent(saved.slug, kind)).status, 200);
+    }
   });
 
   database(

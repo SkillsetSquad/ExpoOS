@@ -66,7 +66,7 @@ Team members keep their accounts and credentials. Invite their existing email ad
 
 ### Event profiles and external websites
 
-Save an event before uploading its logo and banner. Uploads accept still PNG, JPEG and WebP files up to 5 MB and 24 megapixels each. Optimized WebP files live in PostgreSQL and are included in database backups.
+Choose a logo and banner while creating an event. The editor previews them immediately and stores them when you save. Uploads accept still PNG, JPEG and WebP files up to 5 MB and 24 megapixels each. Optimized WebP files live in PostgreSQL and are included in database backups.
 
 Publish an event with both dates set to expose its profile. The first Published or Live save locks the slug permanently. External websites can read `GET /api/public/events/{slug}` without a login. The JSON includes name, slug, status, country, city, venue, startDate, endDate, timezone, currency, logoUrl and bannerUrl. Dates use YYYY-MM-DD; both can be null on visible Completed or Cancelled profiles. Missing images return null URLs. Attendance goals, financial targets and staff information stay private.
 

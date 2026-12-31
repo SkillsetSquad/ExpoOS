@@ -17,7 +17,8 @@ import {
   slugify,
   statusLabels,
   type EventDetails,
-  type EventStatus
+  type EventStatus,
+  type ImageKind
 } from '../event-types';
 import { eventEditPath } from '../model';
 import {
@@ -61,6 +62,7 @@ export function EventForm({
   const top = useRef<HTMLDivElement>(null);
   // A ref, so a save started from an older render still sees one that is already running.
   const running = useRef(false);
+  const stagedImages = useRef(new Map<ImageKind, { file: File; url: string }>());
 
   const [values, setValues] = useState(() => toValues(event, defaults));
   const [savedValues, setSavedValues] = useState(values);
@@ -81,7 +83,9 @@ export function EventForm({
   const [busy, setBusy] = useState<string | null>(null);
   const [pendingStatus, setPendingStatus] = useState<EventStatus | null>(null);
 
-  const dirty = JSON.stringify(values) !== JSON.stringify(savedValues);
+  const dirty =
+    JSON.stringify(values) !== JSON.stringify(savedValues) ||
+    (!record.id && !!(images.logo || images.banner));
   const canPublish =
     !!values.startDate && values.endDate >= values.startDate && timezones.includes(values.timezone);
 
@@ -105,18 +109,23 @@ export function EventForm({
       setFormError('');
       setSaved(false);
       if (Object.keys(problems).length) return false;
+      const queued = stagedImages.current;
+      const details = JSON.stringify({
+        ...toPayload(next, { sendSlug: slugEdited, canAssign }),
+        id: record.id,
+        revision: record.revision
+      });
+      let endpoint = '/workspace/' + (record.id ? 'edit-event' : 'create-event');
+      let body: FormData | string = details;
+      if (!record.id && queued.size) {
+        endpoint = '/events/create';
+        const form = new FormData();
+        form.set('details', details);
+        for (const [kind, { file }] of queued) form.set(kind, file);
+        body = form;
+      }
       try {
-        const response = await apiRequest(
-          '/workspace/' + (record.id ? 'edit-event' : 'create-event'),
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              ...toPayload(next, { sendSlug: slugEdited, canAssign }),
-              id: record.id,
-              revision: record.revision
-            })
-          }
-        );
+        const response = await apiRequest(endpoint, { method: 'POST', body });
         const result = await response.json();
         if (!response.ok) {
           setFormError(result.error ?? 'Could not save this event.');
@@ -136,6 +145,15 @@ export function EventForm({
           revision: result.revision,
           everPublished: record.everPublished || isPublishing(stored.status)
         });
+        if (queued.size) {
+          const savedImages: EventImageUrls = { logo: null, banner: null };
+          for (const [kind, { url }] of queued) {
+            savedImages[kind] = '/api/events/' + result.id + '/' + kind + '?v=' + result.revision;
+            URL.revokeObjectURL(url);
+          }
+          queued.clear();
+          setImages(savedImages);
+        }
         setSaved(true);
         if (openSaved) router.push(eventEditPath(result.id));
         router.refresh();
@@ -146,6 +164,25 @@ export function EventForm({
       }
     });
   }
+
+  function stageImage(kind: ImageKind, file?: File) {
+    if (running.current) return;
+    const queued = stagedImages.current;
+    const previous = queued.get(kind);
+    if (previous) URL.revokeObjectURL(previous.url);
+    const next = file ? { file, url: URL.createObjectURL(file) } : null;
+    if (next) queued.set(kind, next);
+    else queued.delete(kind);
+    setImages((current) => ({ ...current, [kind]: next?.url ?? null }));
+  }
+
+  useEffect(() => {
+    const queued = stagedImages.current;
+    return () => {
+      for (const { url } of queued.values()) URL.revokeObjectURL(url);
+      queued.clear();
+    };
+  }, []);
 
   useSwitchGuard(dirty ? { name: values.name || 'New event', save: () => save(false) } : null);
 
@@ -273,6 +310,7 @@ export function EventForm({
               images={images}
               busy={busy}
               run={run}
+              onStage={stageImage}
               onChange={(kind, url, revision) => {
                 setImages((current) => ({ ...current, [kind]: url }));
                 setRecord((current) => ({ ...current, revision }));

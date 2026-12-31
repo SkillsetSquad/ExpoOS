@@ -2,9 +2,51 @@ import 'server-only';
 import sharp from 'sharp';
 import { getPrisma } from '@/server/db/prisma';
 import { OperationError } from '@/server/entrypoint-policy';
-import { activeMembership, audit, visibleEvents, workspaceTransaction } from './data';
+import {
+  activeMembership,
+  audit,
+  requireManager,
+  visibleEvents,
+  workspaceTransaction
+} from './data';
 import { imageKinds, maxImageBytes, type ImageKind } from './event-types';
-import { requireEventEditor } from './events';
+import { requireEventEditor, saveEvent } from './events';
+import { eventSchema, input } from './validation';
+
+export const eventDetailsLimit = 64 * 1024;
+export const createEventUploadLimit =
+  imageKinds.length * maxImageBytes + eventDetailsLimit + 16 * 1024;
+
+export async function createEventWithImages(userId: string, form: unknown) {
+  if (!(form instanceof FormData)) throw new OperationError(400);
+  await requireManager(getPrisma(), userId);
+  const details = form.get('details');
+  if (typeof details !== 'string' || Buffer.byteLength(details) > eventDetailsLimit)
+    throw new OperationError(400, 'Invalid event details.');
+  let body: unknown;
+  try {
+    body = JSON.parse(details);
+  } catch {
+    throw new OperationError(400, 'Invalid event details.');
+  }
+  input(eventSchema, body);
+  const images = [];
+  for (const kind of imageKinds) {
+    const file = form.get(kind);
+    if (file === null) continue;
+    try {
+      images.push({ kind, data: await convert(file, kind) });
+    } catch (error) {
+      if (error instanceof OperationError)
+        throw new OperationError(
+          error.status,
+          kind === 'logo' ? `Logo: ${error.message}` : `Banner: ${error.message}`
+        );
+      throw error;
+    }
+  }
+  return saveEvent(userId, body, undefined, images);
+}
 
 function imageKind(value: unknown): ImageKind {
   const kind = imageKinds.find((candidate) => candidate === value);

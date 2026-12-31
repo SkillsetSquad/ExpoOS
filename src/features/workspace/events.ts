@@ -12,7 +12,7 @@ import {
   type Database,
   type Transaction
 } from './data';
-import { isPublishing, slugify } from './event-types';
+import { isPublishing, slugify, type ImageKind } from './event-types';
 import { managesWorkspace, organizationId } from './model';
 import { eventSchema, input } from './validation';
 
@@ -113,7 +113,12 @@ function savedResult(event: Event) {
   };
 }
 
-export async function saveEvent(userId: string, body: unknown, id?: string) {
+export async function saveEvent(
+  userId: string,
+  body: unknown,
+  id?: string,
+  initialImages: { kind: ImageKind; data: Uint8Array<ArrayBuffer> }[] = []
+) {
   const { revision, slug, startDate, endDate, revenueTarget, expenseBudget, ...fields } = input(
     eventSchema,
     body
@@ -152,7 +157,13 @@ export async function saveEvent(userId: string, body: unknown, id?: string) {
     });
 
     if (!previous) {
-      const created = await tx.event.create({ data: { organizationId, ...data } });
+      const created = await tx.event.create({
+        data: {
+          organizationId,
+          ...data,
+          ...(initialImages.length ? { images: { create: initialImages } } : {})
+        }
+      });
       const after = eventFields(created);
       await audit(tx, {
         ...entry(created),

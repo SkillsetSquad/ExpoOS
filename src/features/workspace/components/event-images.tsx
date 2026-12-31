@@ -19,16 +19,38 @@ type Props = {
   /** Runs one change to the event at a time, so two cannot use the same revision. */
   run: (task: ImageKind, work: () => Promise<boolean>) => Promise<boolean>;
   onChange: (kind: ImageKind, url: string | null, revision: number) => void;
+  /**
+   * Called when eventId is absent so the parent can queue the file for atomic
+   * save and hand back an object URL via images[kind].
+   */
+  onStage: (kind: ImageKind, file?: File) => void;
 };
 
-export function EventImages({ eventId, revision, images, busy, run, onChange }: Props) {
+export function EventImages({ eventId, revision, images, busy, run, onChange, onStage }: Props) {
   const router = useRouter();
   const [error, setError] = useState('');
 
-  async function change(kind: ImageKind, file?: File) {
+  function validate(file: File) {
+    if (!imageTypes.includes(file.type)) {
+      setError('Use a PNG, JPEG or WebP image.');
+      return false;
+    }
+    if (file.size > maxImageBytes) {
+      setError('Choose an image up to 5 MB.');
+      return false;
+    }
+    return true;
+  }
+
+  function stage(kind: ImageKind, file?: File) {
+    if (file && !validate(file)) return;
+    setError('');
+    onStage(kind, file);
+  }
+
+  async function upload(kind: ImageKind, file?: File) {
     if (!eventId) return;
-    if (file && !imageTypes.includes(file.type)) return setError('Use a PNG, JPEG or WebP image.');
-    if (file && file.size > maxImageBytes) return setError('Choose an image up to 5 MB.');
+    if (file && !validate(file)) return;
     await run(kind, async () => {
       setError('');
       const form = new FormData();
@@ -60,15 +82,13 @@ export function EventImages({ eventId, revision, images, busy, run, onChange }: 
           key={kind}
           kind={kind}
           url={images[kind]}
-          disabled={!eventId || busy !== null}
+          disabled={busy !== null}
           uploading={busy === kind}
-          onPick={(file) => void change(kind, file)}
-          onRemove={() => void change(kind)}
+          staged={!eventId}
+          onPick={(file) => (eventId ? void upload(kind, file) : stage(kind, file))}
+          onRemove={() => (eventId ? void upload(kind) : stage(kind))}
         />
       ))}
-      {!eventId && (
-        <p className='text-muted-foreground text-xs'>Save the event before uploading images.</p>
-      )}
       {error && (
         <p role='alert' className='text-destructive text-xs'>
           {error}
@@ -83,6 +103,7 @@ function ImagePicker({
   url,
   disabled,
   uploading,
+  staged,
   onPick,
   onRemove
 }: {
@@ -90,10 +111,13 @@ function ImagePicker({
   url: string | null;
   disabled: boolean;
   uploading: boolean;
+  /** True when the file is queued but not yet persisted. */
+  staged: boolean;
   onPick: (file: File) => void;
   onRemove: () => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
+  const uploadLabel = uploading ? 'Uploading…' : (url ? 'Replace ' : 'Upload ') + kind;
   return (
     <div className='flex flex-wrap items-center gap-3'>
       {url && (
@@ -116,7 +140,7 @@ function ImagePicker({
         disabled={disabled}
         onClick={() => input.current?.click()}
       >
-        {uploading ? 'Uploading…' : (url ? 'Replace ' : 'Upload ') + kind}
+        {uploadLabel}
       </Button>
       {url && (
         <Button
@@ -126,7 +150,7 @@ function ImagePicker({
           aria-label={'Remove ' + kind}
           onClick={onRemove}
         >
-          Remove
+          {staged ? 'Clear' : 'Remove'}
         </Button>
       )}
       <input
@@ -137,7 +161,6 @@ function ImagePicker({
         onChange={(event) => {
           const file = event.target.files?.[0];
           if (file) onPick(file);
-          // Lets the same file be picked again after a failure.
           event.target.value = '';
         }}
       />
