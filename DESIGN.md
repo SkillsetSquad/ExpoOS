@@ -238,9 +238,13 @@ Two painted patterns: the **zigzag stripe** (yellow teeth 18px by 7px on pink) a
 ### Pickers
 No native select, date or datalist controls. A closed picker looks like an input.
 - **Select** (`ui/select`): short fixed lists. The chosen row is semibold with a teal check.
-- **Search select** (`ui/search-select`): long closed lists such as timezones and currencies, with a search field at the top of the list.
+- **Search select** (`ui/search-select`): long closed lists such as timezones, currencies and members, with a search field at the top of the list. The search can run on the server.
 - **Suggest input** (`ui/suggest-input`): free text with suggestions, such as country.
 - **Date picker** (`ui/date-picker`): weeks start on Monday. Today is yellow with ink, the chosen day uses the selected colours, the days between start and end are shaded Mist-teal, and days outside the bounds are struck through.
+- There is no time picker. A time of day is an input of type `time`.
+
+### Confirmations
+An action that hides or changes a record asks first in a small centred dialog (`ui/confirm-dialog`), never a browser pop-up. Failures show as text on the page.
 
 ### Cards / Containers
 - Paper, 1px Hairline border, 14px radius, no shadow. Lists divide rows with hairlines; panel headers are separated by a border.
@@ -249,6 +253,7 @@ No native select, date or datalist controls. A closed picker looks like an input
 - **Filter toggles:** outlined; pressed state is Cab Teal with cream text.
 - **Due tag:** late is destructive on a tint, today is yellow with ink, upcoming is plain faded text.
 - **Stage tag:** 10px dot plus name, no pill.
+- **Role tag:** Secondary fill with the role name. Roles have no colours of their own.
 
 ### Navigation
 - Faded near-white items on Cab Teal; hover is a 10% wash; the current page alone gets the yellow plate with ink text and semibold weight.

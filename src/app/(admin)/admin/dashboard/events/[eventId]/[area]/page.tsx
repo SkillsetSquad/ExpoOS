@@ -1,17 +1,18 @@
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { CheckInView } from '@/features/crm/components/checkin-view';
 import { LeadsView } from '@/features/crm/components/leads-view';
 import { OverviewView } from '@/features/crm/components/overview-view';
 import { enterEvent } from '@/features/workspace/access';
 import { EventSummary } from '@/features/workspace/components/event-summary';
 import { managedEvent } from '@/features/workspace/event-data';
-import { eventAreas, type EventArea } from '@/features/workspace/model';
+import { dashboard, eventAreas, type EventArea } from '@/features/workspace/model';
 
 type EventPageProps = { params: Promise<{ eventId: string; area: string }> };
 
 const areaTitles: Record<EventArea, string> = {
   overview: 'Dashboard',
   leads: 'Leads',
+  companies: 'Companies',
   'check-in': 'Check-in'
 };
 
@@ -43,6 +44,9 @@ export default async function EventWorkspacePage({ params }: EventPageProps) {
       );
     case 'leads':
       return <LeadsView key={eventId} />;
+    case 'companies':
+      // The static /companies route takes routing priority; this branch is a safety redirect.
+      redirect(`${dashboard}/events/${eventId}/companies`);
     case 'check-in':
       return <CheckInView key={eventId} />;
   }

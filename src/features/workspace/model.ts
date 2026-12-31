@@ -5,7 +5,7 @@ export const organizationId = 1;
 export const dashboard = '/admin/dashboard';
 export const workspaceHome = dashboard + '/overview';
 
-export const eventAreas = ['overview', 'leads', 'check-in'] as const;
+export const eventAreas = ['overview', 'leads', 'companies', 'check-in'] as const;
 export type EventArea = (typeof eventAreas)[number];
 export type WorkspaceRole = 'OWNER' | 'ADMIN' | 'STAFF';
 export type EventPermission = 'SALES' | 'CHECK_IN';
@@ -50,7 +50,7 @@ export function canManageRole(actor: WorkspaceRole, target: WorkspaceRole): bool
 export function eventAreasFor(role: WorkspaceRole, grants: EventPermission[]): EventArea[] {
   if (managesWorkspace(role)) return [...eventAreas];
   const areas: EventArea[] = [];
-  if (grants.includes('SALES')) areas.push('leads');
+  if (grants.includes('SALES')) areas.push('leads', 'companies');
   if (grants.includes('CHECK_IN')) areas.push('check-in');
   return areas;
 }
@@ -64,6 +64,15 @@ export const auditLabels = {
   'invitation.resent': 'Invitation resent',
   'invitation.revoked': 'Invitation revoked',
   'invitation.accepted': 'Invitation accepted',
+  'company.created': 'Company created',
+  'company.updated': 'Company updated',
+  'company.archived': 'Company archived',
+  'company.restored': 'Company restored',
+  'company.contact_changed': 'Company contact changed',
+  'company.event_linked': 'Company linked to event',
+  'company.event_updated': 'Company event link updated',
+  'company.interaction_logged': 'Company interaction logged',
+  'company.sponsorship_recorded': 'Sponsorship transaction recorded',
   'membership.created': 'Member added',
   'membership.updated': 'Role or event access changed',
   'membership.removed': 'Member removed',

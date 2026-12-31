@@ -5,6 +5,7 @@ export const navGroups: NavGroup[] = [
     items: [
       { title: 'Dashboard', url: '/admin/dashboard/overview', icon: 'dashboard' },
       { title: 'Leads', url: '/admin/dashboard/leads', icon: 'building' },
+      { title: 'Event Companies', url: '/admin/dashboard/companies', icon: 'briefcase' },
       { title: 'Check-in', url: '/admin/dashboard/check-in', icon: 'badgeCheck' }
     ]
   },

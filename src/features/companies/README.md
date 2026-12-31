@@ -1,0 +1,47 @@
+# Companies API
+
+The signed-in Companies API shares profiles across an organization's events. The application uses two route prefixes.
+
+| Prefix | Access |
+| --- | --- |
+| `/api/companies/` | Owner and Admin |
+| `/api/events/{eventId}/companies/` | Owner, Admin, or Sales staff with a Sales grant for that event |
+
+Writes require a same-origin request with `X-ExpoOS-Request: 1`. Send JSON except for logo uploads. Collections return `items` and may include `nextCursor`. Pass that cursor as `after` with the same filters. Validation failures return 400. Stale revisions and write conflicts return 409. Reload the affected record before retrying.
+
+## Organization operations
+
+| Method and operation | Inputs |
+| --- | --- |
+| GET `list` | Optional `q`, `industry`, `country`, `eventId`, `managerId`, `status` (`active`, `archived`, or `all`), `after` |
+| GET `managers` | Optional member-name `q` and `after` |
+| GET `profile` | `companyId`. Returns profile, billing details, manager, and event links. A manager with `removedAt` or `user.disabled` needs reassignment. |
+| GET `contacts` | `companyId`, optional `status` (`active` or `archived`) and `after` |
+| GET `activity`, `sponsorship` | `companyId`, optional `after`. Activity includes global and event entries. |
+| POST `create`, `update` | Full profile with required `name` and optional `website`, `industry`, `country`, `email`, `whatsapp`, `billingName`, `billingTaxId`, `billingEmail`, `billingAddress` (Address 1), `billingCountry`, `billingCity`, `billingPostalCode`, `managerId`. Update also requires `companyId` and `revision`. |
+| POST `create-with-logo` | Multipart `details` (JSON create payload) and `logo` (image file). |
+| POST `archive` | `companyId`, `revision`, `archived` |
+| POST `create-contact`, `update-contact` | `companyId`, `name`, optional `title`, `email`, `whatsapp`. Update also requires `contactId` and `revision`. |
+| POST `archive-contact` | `companyId`, `contactId`, `revision`, `archived` |
+| POST `log-interaction` | `companyId`, `channel`, `summary`, optional `contactId` and `occurredAt` |
+
+A company save returns `{ saved: true, company: { id, revision } }` or `{ saved: false, duplicates }`. On intentional creation of a separate record, submit again with `allowDuplicate: true`. Profile and contact updates replace their editable fields. Optional empty fields clear the previous value. Older clients that omit the three additional billing address fields leave those fields alone. On creation, `contacts` can contain the same fields as `create-contact` without `companyId`. Company, contacts, and optional logo are written in one transaction. A duplicate warning leaves all three unsaved. For a national WhatsApp number, send `whatsappCountry` as the two-letter country code alongside `whatsapp`. Full numbers with a leading `+` are also accepted. Responses use international format.
+
+## Event operations
+
+| Method and operation | Inputs |
+| --- | --- |
+| GET `list`, `search` | Optional `q` and `after`. List returns companies already linked. Search returns company name, website domain, ID, and any existing link in this event. |
+| GET `profile`, `activity` | `companyId`, plus optional `after` for activity. Returns linked company identity, assigned contacts, or this event's activity. |
+| POST `link` | `companyId`, `role` (`SPONSOR`, `EXHIBITOR`, or `BOTH`), and the link's `revision` for a role change. Repeating the current role returns the existing link. Removing a sponsorship role requires Owner or Admin access. |
+| POST `log-interaction` | Same fields as the organization operation. Accepts an ISO datetime with offset and channels `NOTE`, `EMAIL`, `WHATSAPP`, `CALL`, `MEETING`, and `OTHER`. Author comes from the session. |
+| POST `assign-contacts` | Owner or Admin. Send `companyId`, link `revision`, and full `contactIds` array. |
+| POST `record-payment` | Owner or Admin. Send `companyId`, client-generated UUID `requestId`, `currency`, positive decimal string `amount`, `paidOn` (YYYY-MM-DD), optional `reference`, and `receiptId` for a refund. |
+| GET `receipts` | Owner or Admin. Send `companyId`, `currency`, and optional `after` to list receipts for this event and currency. |
+| GET `sponsorship` | Owner or Admin. Send `companyId` and optional `after`. The organization operation returns lifetime totals, while this operation returns event totals. |
+
+Payment totals are exact decimal strings by currency. Refund amounts are negative in responses. Reuse the original `requestId` when retrying a payment with the same fields.
+
+## Logos
+
+`POST /api/companies/logo/{companyId}` accepts multipart `revision` and `file`, or `revision` and `remove=1`. Owners and Admins can upload still JPEG, PNG, or WebP files up to 5 MB. Render the returned `logoUrl`. Event responses include an event-scoped URL that requires access to the linked event.

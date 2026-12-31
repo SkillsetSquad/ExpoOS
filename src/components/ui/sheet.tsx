@@ -63,7 +63,11 @@ function SheetContent({
           <SheetPrimitive.Close
             data-slot='sheet-close'
             render={
-              <Button variant='ghost' className='absolute top-3 right-3 z-20' size='icon-sm' />
+              <Button
+                variant='ghost'
+                className='absolute top-3 right-3 z-20 pointer-coarse:size-11'
+                size='icon-sm'
+              />
             }
           >
             <IconX />
@@ -79,7 +83,7 @@ function SheetHeader({ className, ...props }: React.ComponentProps<'div'>) {
   return (
     <div
       data-slot='sheet-header'
-      className={cn('flex flex-col gap-0.5 p-4', className)}
+      className={cn('flex flex-col gap-0.5 p-4 pointer-coarse:pr-16', className)}
       {...props}
     />
   );

@@ -116,6 +116,7 @@ model Organization {
   events      Event[]
   invitations Invitation[]
   audit       AuditEntry[]
+  companies   Company[]
 }
 
 enum EventStatus {
@@ -161,6 +162,7 @@ model Event {
   createdAt      DateTime      @default(now()) @db.Timestamptz(3)
   staff          EventGrant[]
   inviteGrants   InviteGrant[]
+  companies      CompanyEvent[]
 
   @@index([managerId])
   @@index([organizationId, createdAt, id])
@@ -168,6 +170,7 @@ model Event {
 
 model Membership {
   managedEvents Event[]
+  managedCompanies Company[]
   id             String        @id @default(cuid())
   organizationId Int
   organization   Organization  @relation(fields: [organizationId], references: [id])
@@ -243,4 +246,143 @@ model AuditEntry {
   @@index([organizationId, action, createdAt, id])
   @@index([organizationId, eventId, createdAt, id])
   @@index([affectedEventIds], type: Gin)
+}
+
+enum CompanyEventRole {
+  SPONSOR
+  EXHIBITOR
+  BOTH
+}
+
+enum CompanyInteractionChannel {
+  NOTE
+  EMAIL
+  WHATSAPP
+  CALL
+  MEETING
+  OTHER
+}
+
+model Company {
+  id                String               @id @default(cuid())
+  organizationId    Int
+  organization      Organization         @relation(fields: [organizationId], references: [id])
+  name              String
+  normalizedName    String
+  website           String?
+  websiteDomain     String?
+  industry          String?
+  country           String?
+  email             String?
+  whatsapp          String?
+  billingName       String?
+  billingTaxId      String?
+  billingEmail      String?
+  billingAddress    String?
+  billingCountry    String?
+  billingCity       String?
+  billingPostalCode String?
+  managerId         String?
+  manager           Membership?          @relation(fields: [managerId], references: [id], onDelete: SetNull)
+  archivedAt        DateTime?            @db.Timestamptz(3)
+  createdAt         DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime             @updatedAt @db.Timestamptz(3)
+  revision          Int                  @default(0)
+  logo              CompanyLogo?
+  contacts          CompanyContact[]
+  events            CompanyEvent[]
+  interactions      CompanyInteraction[]
+
+  @@index([organizationId, normalizedName, id])
+  @@index([organizationId, websiteDomain])
+  @@index([managerId])
+}
+
+model CompanyLogo {
+  companyId String  @id
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  data      Bytes
+}
+
+model CompanyContact {
+  id           String                @id @default(cuid())
+  companyId    String
+  company      Company               @relation(fields: [companyId], references: [id])
+  name         String
+  title        String?
+  email        String?
+  whatsapp     String?
+  archivedAt   DateTime?             @db.Timestamptz(3)
+  revision     Int                   @default(0)
+  assignments  CompanyEventContact[]
+  interactions CompanyInteraction[]
+
+  @@unique([companyId, email])
+  @@unique([companyId, id])
+}
+
+model CompanyEvent {
+  companyId    String
+  eventId      String
+  company      Company               @relation(fields: [companyId], references: [id])
+  event        Event                 @relation(fields: [eventId], references: [id])
+  role         CompanyEventRole
+  contacts     CompanyEventContact[]
+  interactions CompanyInteraction[]
+  payments     SponsorshipPayment[]
+  revision     Int                   @default(0)
+
+  @@id([companyId, eventId])
+  @@index([eventId, companyId])
+}
+
+model CompanyEventContact {
+  companyId String
+  eventId   String
+  contactId String
+  link      CompanyEvent   @relation(fields: [companyId, eventId], references: [companyId, eventId], onDelete: Cascade)
+  contact   CompanyContact @relation(fields: [companyId, contactId], references: [companyId, id])
+
+  @@id([companyId, eventId, contactId])
+  @@index([companyId, contactId])
+}
+
+model CompanyInteraction {
+  id         String                    @id @default(cuid())
+  companyId  String
+  company    Company                   @relation(fields: [companyId], references: [id])
+  eventId    String?
+  link       CompanyEvent?             @relation(fields: [companyId, eventId], references: [companyId, eventId], onDelete: Restrict)
+  contactId  String?
+  contact    CompanyContact?           @relation(fields: [companyId, contactId], references: [companyId, id], onDelete: Restrict)
+  channel    CompanyInteractionChannel
+  summary    String
+  occurredAt DateTime                  @db.Timestamptz(3)
+  createdAt  DateTime                  @default(now()) @db.Timestamptz(3)
+  authorId   String
+  authorName String
+
+  @@index([companyId, occurredAt, id])
+  @@index([companyId, eventId, occurredAt, id])
+}
+
+model SponsorshipPayment {
+  id        String               @id @default(cuid())
+  companyId String
+  eventId   String
+  link      CompanyEvent         @relation(fields: [companyId, eventId], references: [companyId, eventId])
+  requestId String               @db.Uuid
+  currency  String               @db.VarChar(3)
+  amount    Decimal              @db.Decimal(18, 3)
+  paidOn    DateTime             @db.Date
+  reference String?
+  receiptId String?
+  receipt   SponsorshipPayment?  @relation("ReceiptRefunds", fields: [companyId, eventId, receiptId], references: [companyId, eventId, id], onDelete: Restrict)
+  refunds   SponsorshipPayment[] @relation("ReceiptRefunds")
+  createdAt DateTime             @default(now()) @db.Timestamptz(3)
+
+  @@unique([companyId, eventId, id])
+  @@unique([companyId, eventId, requestId])
+  @@index([companyId, paidOn, id])
+  @@index([companyId, eventId, receiptId])
 }

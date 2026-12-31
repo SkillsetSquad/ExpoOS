@@ -25,9 +25,12 @@ export class CookieResult<Result> {
   ) {}
 }
 
-/** A private WebP image. Its URL must change whenever the image does, so it can be cached. */
+/** A private WebP image. Immutable responses require a versioned URL. */
 export class ImageResult {
-  constructor(readonly data: Uint8Array) {}
+  constructor(
+    readonly data: Uint8Array,
+    readonly immutable = true
+  ) {}
 }
 
 type Operation<Result> = (input: OperationInput, identity: Identity) => Promise<Result>;
@@ -194,7 +197,9 @@ export function createEntrypoints(
           return new Response(new Uint8Array(result.data), {
             headers: {
               ...responseHeaders,
-              'Cache-Control': 'private, max-age=31536000, immutable',
+              'Cache-Control': result.immutable
+                ? 'private, max-age=31536000, immutable'
+                : 'private, no-store',
               'Content-Type': 'image/webp'
             }
           });

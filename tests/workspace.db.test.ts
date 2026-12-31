@@ -1,4 +1,5 @@
 // Runs against a real PostgreSQL database and is skipped without TEST_DATABASE_URL.
+import { randomUUID } from 'node:crypto';
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
@@ -8,6 +9,30 @@ import { text } from 'node:stream/consumers';
 import type { AddressInfo } from 'node:net';
 import { POST as openInvitation } from '@/app/api/invitations/open/route';
 import { POST as postAuth } from '@/app/api/auth/[...all]/route';
+import {
+  archiveCompany,
+  archiveContact,
+  companyCursor,
+  companyProfile,
+  listCompanies,
+  listContacts,
+  saveCompany,
+  saveContact
+} from '@/features/companies/directory';
+import {
+  assignEventContacts,
+  eventCompanies,
+  eventCompany,
+  listInteractions,
+  logInteraction,
+  saveParticipation
+} from '@/features/companies/participation';
+import { companyLogo, createCompanyWithLogo, saveCompanyLogo } from '@/features/companies/logo';
+import {
+  recordSponsorshipPayment,
+  sponsorshipReceipts,
+  sponsorshipRevenue
+} from '@/features/companies/sponsorship';
 import { appHost, appOrigin } from '@/features/auth/config';
 import { authEndpoint } from '@/features/auth/operations';
 import { activeMembership, auditPage, workspaceEvents } from '@/features/workspace/data';
@@ -994,6 +1019,626 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
     await assert.rejects(saveEvent('staff', { name: 'Third', startDate: null, endDate: null }), {
       status: 403
     });
+  });
+
+  database(
+    'companies share identity across events and keep Sales reads event-scoped',
+    async (db) => {
+      await createOwner(db);
+      const [dubai, london, mumbai] = await Promise.all(
+        ['Dubai', 'London', 'Mumbai'].map((name) =>
+          saveEvent('owner', { name, city: name, startDate: null, endDate: null })
+        )
+      );
+      const sales = await join(db, 'owner', 'sales', 'STAFF');
+      const checkIn = await join(db, 'owner', 'check-in', 'STAFF');
+      await changeMembership('owner', sales, 0, {
+        role: 'STAFF',
+        grants: [{ eventId: dubai.id, permission: 'SALES' }]
+      });
+      await changeMembership('owner', checkIn, 0, {
+        role: 'STAFF',
+        grants: [{ eventId: dubai.id, permission: 'CHECK_IN' }]
+      });
+
+      assert.deepEqual(
+        (await workspaceEvents((await activeMembership(db, 'sales'))!)).map(({ id, areas }) => ({
+          id,
+          areas
+        })),
+        [{ id: dubai.id, areas: ['leads', 'companies'] }]
+      );
+
+      const fields = {
+        name: 'FTMO',
+        website: 'www.ftmo.example',
+        email: 'info@ftmo.example',
+        industry: 'Trading',
+        country: 'CZ',
+        whatsapp: '+420 123 456 789',
+        managerId: sales,
+        billingTaxId: 'private-tax-id'
+      };
+      const attempts = await Promise.all([
+        saveCompany('owner', fields, false),
+        saveCompany('owner', fields, false)
+      ]);
+      const created = attempts.find((result) => result.saved);
+      if (!created?.saved) throw new Error('Expected a shared company');
+      const companyId = created.company.id;
+      assert.equal(attempts.filter((result) => result.saved).length, 1);
+      const duplicate = await saveCompany(
+        'owner',
+        { name: 'Different label', website: 'ftmo.example/contact' },
+        false
+      );
+      assert.equal(duplicate.saved, false);
+      assert.equal((await listCompanies('owner', { q: '%', country: 'CZ' })).items.length, 0);
+      assert.equal(
+        (await listCompanies('owner', { q: 'https://ftmo.example', country: 'cz' })).items.length,
+        1
+      );
+      await assert.rejects(saveCompany('sales', fields, false), { status: 403 });
+
+      const ana = await saveContact(
+        'owner',
+        { companyId, name: 'Ana', email: 'ANA@ftmo.example' },
+        false
+      );
+      const dev = await saveContact(
+        'owner',
+        { companyId, name: 'Dev', email: 'dev@ftmo.example' },
+        false
+      );
+      await assert.rejects(
+        saveContact(
+          'owner',
+          { companyId, name: 'Duplicate person', email: 'ana@ftmo.example' },
+          false
+        ),
+        { status: 409 }
+      );
+
+      const [link, retry] = await Promise.all([
+        saveParticipation('sales', dubai.id, { companyId, role: 'SPONSOR' }),
+        saveParticipation('sales', dubai.id, { companyId, role: 'SPONSOR' })
+      ]);
+      assert.deepEqual(link, retry);
+      await saveParticipation('owner', london.id, { companyId, role: 'EXHIBITOR' });
+      await saveParticipation('owner', mumbai.id, { companyId, role: 'BOTH' });
+      assert.equal(await db.companyEvent.count(), 3);
+      await assert.rejects(
+        assignEventContacts('sales', dubai.id, {
+          companyId,
+          revision: link.revision,
+          contactIds: [ana.id]
+        }),
+        { status: 403 }
+      );
+      await assignEventContacts('owner', dubai.id, {
+        companyId,
+        revision: link.revision,
+        contactIds: [ana.id]
+      });
+      await assert.rejects(
+        logInteraction(
+          'sales',
+          { companyId, contactId: dev.id, channel: 'CALL', summary: 'Hidden contact' },
+          dubai.id
+        ),
+        { status: 400 }
+      );
+      await logInteraction('owner', {
+        companyId,
+        channel: 'NOTE',
+        summary: 'Private relationship note'
+      });
+      await logInteraction(
+        'owner',
+        { companyId, channel: 'NOTE', summary: 'London only' },
+        london.id
+      );
+      await logInteraction(
+        'sales',
+        {
+          companyId,
+          contactId: ana.id,
+          channel: 'EMAIL',
+          summary: 'Dubai only',
+          authorName: 'Spoofed author'
+        },
+        dubai.id
+      );
+
+      const picker = await eventCompanies('sales', dubai.id, { q: 'ftmo' }, true);
+      assert.deepEqual(Object.keys(picker.items[0]!).toSorted(), [
+        'id',
+        'link',
+        'name',
+        'websiteDomain'
+      ]);
+      const scoped = await eventCompany('sales', companyId, dubai.id);
+      assert.deepEqual(
+        scoped.contacts.map(({ email }) => email),
+        ['ana@ftmo.example']
+      );
+      assert.equal('billingTaxId' in scoped.company, false);
+      const scopedNotes = await listInteractions('sales', companyId, undefined, dubai.id);
+      assert.deepEqual(
+        scopedNotes.items.map(({ authorName, summary }) => [authorName, summary]),
+        [['sales', 'Dubai only']]
+      );
+      await assert.rejects(companyProfile('sales', companyId), { status: 403 });
+      await assert.rejects(eventCompany('sales', companyId, london.id), { status: 404 });
+      await assert.rejects(eventCompanies('check-in', dubai.id, {}, true), { status: 404 });
+      await assert.rejects(sponsorshipRevenue('sales', companyId, undefined, dubai.id), {
+        status: 403
+      });
+      await assert.rejects(sponsorshipReceipts('sales', dubai.id, { companyId, currency: 'USD' }), {
+        status: 403
+      });
+
+      const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } })
+        .png()
+        .toBuffer();
+      const form = new FormData();
+      form.set('revision', '0');
+      form.set('file', new Blob([new Uint8Array(png)]), 'logo.png');
+      const updated = await saveCompanyLogo('owner', companyId, form);
+      assert.equal(
+        (await sharp(await companyLogo('sales', companyId, dubai.id)).metadata()).format,
+        'webp'
+      );
+      await assert.rejects(companyLogo('sales', companyId), { status: 403 });
+
+      assert.deepEqual(
+        (await listContacts('owner', companyId, ana.id)).items.map((contact) => contact.id),
+        [dev.id]
+      );
+      const after = companyCursor({ id: companyId, normalizedName: 'ftmo' });
+      assert.deepEqual((await listCompanies('owner', { after })).items, []);
+      assert.deepEqual((await eventCompanies('sales', dubai.id, { after }, true)).items, []);
+      await archiveContact('owner', companyId, ana.id, ana.revision, true);
+      await assert.rejects(listContacts('owner', companyId, ana.id), { status: 409 });
+      const archivedContacts = await listContacts('owner', companyId, undefined, true);
+      assert.equal(archivedContacts.items[0]?.id, ana.id);
+      assert.ok(archivedContacts.items[0]?.archivedAt);
+      assert.deepEqual((await eventCompany('sales', companyId, dubai.id)).contacts, []);
+      assert.equal(
+        (await listInteractions('sales', companyId, undefined, dubai.id)).items.length,
+        1
+      );
+
+      const archived = await archiveCompany('owner', companyId, updated.revision, true);
+      await assert.rejects(listCompanies('owner', { after }), { status: 409 });
+      await assert.rejects(eventCompanies('sales', dubai.id, { after }, true), {
+        status: 409
+      });
+      assert.equal((await eventCompanies('sales', dubai.id, {}, true)).items.length, 0);
+      assert.equal((await eventCompanies('sales', dubai.id, {}, false)).items.length, 1);
+      assert.equal((await companyProfile('owner', companyId)).events.length, 3);
+      await assert.rejects(
+        logInteraction('sales', { companyId, channel: 'NOTE', summary: 'After archive' }, dubai.id),
+        { status: 409 }
+      );
+      await archiveCompany('owner', companyId, archived.revision, false);
+      await changeMembership('owner', sales, 1);
+      const profile = await companyProfile('owner', companyId);
+      assert.equal(profile.manager?.id, sales);
+      assert.ok(profile.manager?.removedAt);
+      await assert.rejects(eventCompany('sales', companyId, dubai.id), { status: 404 });
+      await assert.rejects(companyLogo('sales', companyId, dubai.id), { status: 404 });
+      const entries = await db.auditEntry.findMany({ where: { targetId: companyId } });
+      assert.equal(
+        entries.some((entry) => entry.details),
+        false
+      );
+      assert.ok(!JSON.stringify(entries).includes('private-tax-id'));
+      assert.ok(!JSON.stringify(entries).includes('Private relationship note'));
+    }
+  );
+
+  database(
+    'sponsorship totals are exact by currency with safe receipt retries and concurrent refunds',
+    async (db) => {
+      await createOwner(db);
+      const dubai = await saveEvent('owner', {
+        name: 'Dubai',
+        currency: 'AED',
+        startDate: null,
+        endDate: null
+      });
+      const mumbai = await saveEvent('owner', {
+        name: 'Mumbai',
+        currency: 'INR',
+        startDate: null,
+        endDate: null
+      });
+      const created = await saveCompany('owner', { name: 'FTMO' }, false);
+      if (!created.saved) throw new Error('Expected a shared company');
+      const companyId = created.company.id;
+      await saveParticipation('owner', dubai.id, { companyId, role: 'SPONSOR' });
+      await saveParticipation('owner', mumbai.id, { companyId, role: 'BOTH' });
+      const body = {
+        companyId,
+        requestId: randomUUID(),
+        paidOn: '2026-12-20',
+        currency: 'usd',
+        amount: '100.123'
+      };
+      const [receipt, retry] = await Promise.all([
+        recordSponsorshipPayment('owner', dubai.id, body),
+        recordSponsorshipPayment('owner', dubai.id, body)
+      ]);
+      assert.deepEqual(receipt, retry);
+      await assert.rejects(
+        recordSponsorshipPayment('owner', dubai.id, { ...body, amount: '110' }),
+        { status: 409 }
+      );
+      await recordSponsorshipPayment('owner', dubai.id, {
+        ...body,
+        requestId: randomUUID(),
+        currency: 'AED',
+        amount: '800'
+      });
+      await recordSponsorshipPayment('owner', mumbai.id, {
+        ...body,
+        requestId: randomUUID(),
+        currency: 'INR',
+        amount: '30000'
+      });
+      const refund = () => ({
+        ...body,
+        requestId: randomUUID(),
+        receiptId: receipt.id,
+        amount: '60.005',
+        paidOn: '2026-12-21'
+      });
+      await assert.rejects(recordSponsorshipPayment('owner', mumbai.id, refund()), { status: 400 });
+      await assert.rejects(
+        recordSponsorshipPayment('owner', dubai.id, { ...refund(), currency: 'AED' }),
+        { status: 400 }
+      );
+      const outcomes = await Promise.allSettled([
+        recordSponsorshipPayment('owner', dubai.id, refund()),
+        recordSponsorshipPayment('owner', dubai.id, refund())
+      ]);
+      assert.equal(outcomes.filter(({ status }) => status === 'fulfilled').length, 1);
+      const refused = outcomes.find(({ status }) => status === 'rejected');
+      assert.ok(refused?.status === 'rejected');
+      assert.equal(refused.reason.status, 409);
+      assert.equal(await db.sponsorshipPayment.count(), 4);
+      const scopedReceipts = await sponsorshipReceipts('owner', dubai.id, {
+        companyId,
+        currency: 'USD'
+      });
+      assert.deepEqual(
+        scopedReceipts.items.map(({ id }) => id),
+        [receipt.id]
+      );
+      assert.deepEqual(
+        (await sponsorshipReceipts('owner', mumbai.id, { companyId, currency: 'USD' })).items,
+        []
+      );
+      await assert.rejects(
+        sponsorshipReceipts('owner', mumbai.id, { companyId, currency: 'INR', after: receipt.id }),
+        { status: 409 }
+      );
+      assert.deepEqual((await sponsorshipRevenue('owner', companyId)).totals, [
+        { currency: 'AED', amount: '800' },
+        { currency: 'INR', amount: '30000' },
+        { currency: 'USD', amount: '40.118' }
+      ]);
+      await archiveCompany('owner', companyId, 0, true);
+      assert.deepEqual((await sponsorshipRevenue('owner', companyId, undefined, dubai.id)).totals, [
+        { currency: 'AED', amount: '800' },
+        { currency: 'USD', amount: '40.118' }
+      ]);
+      assert.deepEqual(await recordSponsorshipPayment('owner', dubai.id, body), receipt);
+    }
+  );
+
+  database(
+    'archived event contacts keep their assignments and invalidate stale roster edits',
+    async (db) => {
+      await createOwner(db);
+      const event = await saveEvent('owner', { name: 'Expo', startDate: null, endDate: null });
+      const created = await saveCompany('owner', { name: 'Firm' }, false);
+      if (!created.saved) throw new Error('Company not created');
+      const companyId = created.company.id;
+      const first = await saveContact('owner', { companyId, name: 'First' }, false);
+      const second = await saveContact('owner', { companyId, name: 'Second' }, false);
+      const initial = await saveParticipation('owner', event.id, { companyId, role: 'SPONSOR' });
+      const assigned = await assignEventContacts('owner', event.id, {
+        companyId,
+        revision: initial.revision,
+        contactIds: [first.id]
+      });
+      await archiveContact('owner', companyId, first.id, first.revision, true);
+      await assert.rejects(
+        assignEventContacts('owner', event.id, {
+          companyId,
+          revision: assigned.revision,
+          contactIds: [second.id]
+        }),
+        { status: 409 }
+      );
+      const archivedLink = await eventCompany('owner', companyId, event.id);
+      const changed = await assignEventContacts('owner', event.id, {
+        companyId,
+        revision: archivedLink.revision,
+        contactIds: [second.id]
+      });
+      await archiveContact('owner', companyId, first.id, first.revision + 1, false);
+      await assert.rejects(
+        assignEventContacts('owner', event.id, {
+          companyId,
+          revision: changed.revision,
+          contactIds: [second.id]
+        }),
+        { status: 409 }
+      );
+      const restored = await eventCompany('owner', companyId, event.id);
+      assert.deepEqual(
+        restored.contacts.map((contact) => contact.id).toSorted(),
+        [first.id, second.id].toSorted()
+      );
+      const requestId = randomUUID();
+      await recordSponsorshipPayment('owner', event.id, {
+        companyId,
+        requestId,
+        currency: 'USD',
+        amount: '1.123',
+        paidOn: '2026-12-20'
+      });
+      const rows = await auditPage(db, {
+        eventId: event.id,
+        action: 'company.sponsorship_recorded'
+      });
+      assert.equal(rows.rows.length, 1);
+      assert.equal(rows.rows[0]?.eventId, event.id);
+      assert.equal(rows.rows[0]?.details, null);
+    }
+  );
+
+  database(
+    'structured billing keeps the company country and existing address independent',
+    async (db) => {
+      await createOwner(db);
+      const legacyProfile = {
+        name: 'Cross-border sponsor',
+        country: 'Czechia',
+        billingAddress: '12 Sample Way\nSuite 4'
+      };
+      const created = await saveCompany('owner', legacyProfile, false);
+      if (!created.saved) throw new Error('Expected the company to be created');
+      const companyId = created.company.id;
+      const before = await companyProfile('owner', companyId);
+      assert.equal(before.billingAddress, legacyProfile.billingAddress);
+      assert.equal(before.billingPostalCode, null);
+
+      const edited = await saveCompany(
+        'owner',
+        {
+          ...legacyProfile,
+          companyId,
+          revision: before.revision,
+          billingCountry: 'Canada',
+          billingCity: 'Toronto',
+          billingPostalCode: '  M5V 2T6  '
+        },
+        true
+      );
+      if (!edited.saved) throw new Error('Expected structured billing to be saved');
+      const profile = await companyProfile('owner', companyId);
+      assert.equal(profile.country, 'Czechia');
+      assert.equal(profile.billingCountry, 'Canada');
+      assert.equal(profile.billingCity, 'Toronto');
+      assert.equal(profile.billingPostalCode, 'M5V 2T6');
+      assert.equal(profile.billingAddress, legacyProfile.billingAddress);
+
+      const legacyEdit = await saveCompany(
+        'owner',
+        { ...legacyProfile, companyId, revision: edited.company.revision },
+        true
+      );
+      if (!legacyEdit.saved) throw new Error('Expected the older request to update the profile');
+      assert.equal((await companyProfile('owner', companyId)).billingPostalCode, 'M5V 2T6');
+
+      await saveCompany(
+        'owner',
+        {
+          ...legacyProfile,
+          companyId,
+          revision: legacyEdit.company.revision,
+          billingPostalCode: '',
+          billingCity: '',
+          billingCountry: ''
+        },
+        true
+      );
+      const cleared = await companyProfile('owner', companyId);
+      assert.equal(cleared.billingAddress, legacyProfile.billingAddress);
+      assert.equal(cleared.billingPostalCode, null);
+      assert.equal(cleared.billingCity, null);
+      assert.equal(cleared.billingCountry, null);
+    }
+  );
+
+  database(
+    'company and contact WhatsApp numbers accept national input with a selected country',
+    async (db) => {
+      await createOwner(db);
+      const created = await saveCompany(
+        'owner',
+        {
+          name: 'Phone test company',
+          whatsapp: '09876 543210',
+          whatsappCountry: 'in'
+        },
+        false
+      );
+      if (!created.saved) throw new Error('Expected the company to be created');
+      const companyId = created.company.id;
+      assert.equal((await companyProfile('owner', companyId)).whatsapp, '+919876543210');
+
+      const contact = await saveContact(
+        'owner',
+        {
+          companyId,
+          name: 'Phone test contact',
+          whatsapp: '020 7946 0018',
+          whatsappCountry: 'GB'
+        },
+        false
+      );
+      assert.equal(contact.whatsapp, '+442079460018');
+      const pasted = await saveContact(
+        'owner',
+        {
+          companyId,
+          contactId: contact.id,
+          name: contact.name,
+          revision: contact.revision,
+          whatsapp: '+1 (415) 555-2671',
+          whatsappCountry: 'GB'
+        },
+        true
+      );
+      assert.equal(pasted.whatsapp, '+14155552671');
+
+      assert.throws(
+        () =>
+          saveContact(
+            'owner',
+            {
+              companyId,
+              name: 'Missing country contact',
+              whatsapp: '9876543210'
+            },
+            false
+          ),
+        { status: 400 }
+      );
+    }
+  );
+
+  database(
+    'company creation saves contacts and logo together after duplicate confirmation',
+    async (db) => {
+      await createOwner(db);
+      const sample = await sharp({
+        create: { width: 3, height: 3, channels: 3, background: 'blue' }
+      })
+        .png()
+        .toBuffer();
+      function form(details: object, image: Uint8Array = sample) {
+        const data = new FormData();
+        data.set('details', JSON.stringify(details));
+        data.set('logo', new Blob([new Uint8Array(image)], { type: 'image/png' }), 'logo.png');
+        return data;
+      }
+
+      await saveCompany('owner', { name: 'Demo sponsor' }, false);
+      const details = {
+        name: 'Demo sponsor',
+        contacts: [
+          {
+            name: 'First contact',
+            email: 'FIRST@example.test',
+            whatsapp: '020 7946 0018',
+            whatsappCountry: 'GB'
+          },
+          { name: 'Second contact' }
+        ]
+      };
+      const duplicate = await createCompanyWithLogo('owner', form(details));
+      assert.equal(duplicate.saved, false);
+      assert.equal(await db.company.count(), 1);
+      assert.equal(await db.companyContact.count(), 0);
+      assert.equal(await db.companyLogo.count(), 0);
+
+      await assert.rejects(
+        createCompanyWithLogo(
+          'owner',
+          form({
+            name: 'Invalid contact email',
+            contacts: [
+              details.contacts[0],
+              { name: 'Duplicate email', email: 'first@example.test' }
+            ]
+          })
+        ),
+        { status: 400 }
+      );
+      await assert.rejects(
+        createCompanyWithLogo(
+          'owner',
+          form({ ...details, name: 'Invalid logo' }, new Uint8Array([1, 2, 3]))
+        ),
+        { status: 400 }
+      );
+      assert.equal(await db.company.count(), 1);
+      assert.equal(await db.companyContact.count(), 0);
+      assert.equal(await db.companyLogo.count(), 0);
+
+      const saved = await createCompanyWithLogo(
+        'owner',
+        form({ ...details, allowDuplicate: true })
+      );
+      if (!saved.saved) throw new Error('Expected duplicate confirmation to save the company');
+      const profile = await companyProfile('owner', saved.company.id);
+      assert.ok(profile.logoUrl);
+      const { items } = await listContacts('owner', saved.company.id);
+      assert.deepEqual(
+        items.map(({ name }) => name),
+        ['First contact', 'Second contact']
+      );
+      assert.equal(items[0]?.whatsapp, '+442079460018');
+      assert.equal(
+        (await sharp(await companyLogo('owner', saved.company.id)).metadata()).format,
+        'webp'
+      );
+
+      const contactsOnly = await saveCompany(
+        'owner',
+        {
+          name: 'Contacts without logo',
+          contacts: [{ name: 'Third contact' }]
+        },
+        false
+      );
+      if (!contactsOnly.saved) throw new Error('Expected JSON company creation to save');
+      assert.equal(
+        (await listContacts('owner', contactsOnly.company.id)).items[0]?.name,
+        'Third contact'
+      );
+    }
+  );
+
+  database('company pagination rejects a boundary company renamed between pages', async (db) => {
+    await createOwner(db);
+    await db.company.createMany({
+      data: Array.from({ length: 52 }, (_, index) => ({
+        organizationId,
+        name: 'Company ' + String(index).padStart(2, '0'),
+        normalizedName: 'company ' + String(index).padStart(2, '0')
+      }))
+    });
+    const first = await listCompanies('owner', {});
+    assert.equal(first.items.length, 50);
+    const boundary = first.items.at(-1);
+    assert.ok(boundary && first.nextCursor);
+    assert.deepEqual(
+      (await listCompanies('owner', { after: first.nextCursor })).items.map(({ name }) => name),
+      ['Company 50', 'Company 51']
+    );
+    await saveCompany(
+      'owner',
+      { companyId: boundary.id, revision: 0, name: 'Renamed company' },
+      true
+    );
+    await assert.rejects(listCompanies('owner', { after: first.nextCursor }), { status: 409 });
   });
 
   database('revoked and expired invitations cannot be accepted', async (db) => {

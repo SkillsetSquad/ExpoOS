@@ -141,6 +141,7 @@ export function WorkspaceNavigationProvider({
         { title: 'Organization', url: dashboard + '/organization', icon: 'building' },
         { title: 'Events', url: dashboard + '/events', icon: 'dashboard' },
         { title: 'Team', url: dashboard + '/team', icon: 'account' },
+        { title: 'Companies', url: dashboard + '/companies', icon: 'addressBook' },
         { title: 'Activity', url: dashboard + '/activity', icon: 'search' }
       );
     } else if (anyCanManage) {

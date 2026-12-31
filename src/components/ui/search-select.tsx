@@ -17,6 +17,15 @@ type Props = {
   disabled?: boolean;
   className?: string;
   searchLabel: string;
+  /** Forwarded to the trigger button so a <label htmlFor> can target it. */
+  id?: string;
+  /** Called with the raw search string as the user types; enables server-side
+   *  filtering and disables the built-in client filter. */
+  onSearchChange?: (query: string) => void;
+  /** Shown while nothing is chosen. */
+  placeholder?: string;
+  /** The chosen option's label, for when a search has left it out of `options`. */
+  selectedLabel?: string;
 };
 
 /** A dropdown with a search field, for lists too long to scroll. */
@@ -27,12 +36,16 @@ function SearchSelect({
   onValueChange,
   className,
   searchLabel,
+  id,
+  onSearchChange,
+  placeholder,
+  selectedLabel,
   ...props
 }: Props) {
   // A stored value that has left the list stays visible until someone replaces it.
   const find = (wanted: string) =>
     options.find((option) => option.value === wanted) ??
-    (wanted ? { value: wanted, label: wanted } : null);
+    (wanted || selectedLabel ? { value: wanted, label: selectedLabel ?? wanted } : null);
   const selected = value === undefined ? undefined : find(value);
 
   return (
@@ -46,12 +59,15 @@ function SearchSelect({
         onValueChange={(next) => {
           if (next) onValueChange?.(next.value);
         }}
+        onInputValueChange={onSearchChange ? (val) => onSearchChange(val) : undefined}
+        // Disable built-in client filter when the caller handles search server-side.
+        filter={onSearchChange ? null : undefined}
         autoHighlight
         {...props}
       >
-        <Combobox.Trigger data-slot='search-select' className={cn(triggerClass, className)}>
-          <span className='truncate'>
-            <Combobox.Value />
+        <Combobox.Trigger id={id} data-slot='search-select' className={cn(triggerClass, className)}>
+          <span className='in-data-placeholder:text-muted-foreground truncate'>
+            <Combobox.Value placeholder={placeholder} />
           </span>
           <IconSelector className='text-muted-foreground size-4 shrink-0' aria-hidden />
         </Combobox.Trigger>

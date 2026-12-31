@@ -35,7 +35,7 @@ export async function createEventWithImages(userId: string, form: unknown) {
     const file = form.get(kind);
     if (file === null) continue;
     try {
-      images.push({ kind, data: await convert(file, kind) });
+      images.push({ kind, data: await convertEventImage(file, kind) });
     } catch (error) {
       if (error instanceof OperationError)
         throw new OperationError(
@@ -68,7 +68,7 @@ export async function readImage(userId: string, eventId: string, value: unknown)
 }
 
 /** Re-encodes an upload as WebP, which also strips its metadata, including any location. */
-async function convert(file: FormDataEntryValue | null, kind: ImageKind) {
+export async function convertEventImage(file: FormDataEntryValue | null, kind: ImageKind) {
   if (!file || typeof file === 'string' || file.size > maxImageBytes)
     throw new OperationError(400, 'Choose an image up to 5 MB.');
   try {
@@ -119,7 +119,7 @@ export async function saveImage(userId: string, id: string, value: unknown, form
   if (!(form instanceof FormData) || !/^\d+$/.test(String(form.get('revision'))))
     throw new OperationError(400);
   await requireEventEditor(getPrisma(), userId, id);
-  const data = form.get('remove') === '1' ? null : await convert(form.get('file'), kind);
+  const data = form.get('remove') === '1' ? null : await convertEventImage(form.get('file'), kind);
   return workspaceTransaction(async (tx) => {
     const { member, previous } = await requireEventEditor(tx, userId, id);
     if (previous.revision !== Number(form.get('revision')))

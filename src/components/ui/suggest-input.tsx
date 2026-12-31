@@ -29,8 +29,10 @@ function SuggestInput({ suggestions, value, onValueChange, maxLength }: Props) {
       >
         <div className='relative'>
           <Autocomplete.Input maxLength={maxLength} className={cn(controlClass, 'pr-9')} />
+          {/* A pointer shortcut for what the field already does. Hidden so that it stays out of
+              the name a surrounding label gives the field. */}
           <Autocomplete.Trigger
-            aria-label='Show suggestions'
+            aria-hidden
             className='text-muted-foreground absolute inset-y-0 right-0 flex w-9 items-center justify-center rounded-r-lg disabled:pointer-events-none disabled:opacity-50'
           >
             <IconSelector className='size-4' aria-hidden />

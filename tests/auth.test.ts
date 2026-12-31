@@ -51,6 +51,7 @@ test('accept TOTP setup only and list the expected sidebar pages', () => {
     [
       '/admin/dashboard/overview',
       '/admin/dashboard/leads',
+      '/admin/dashboard/companies',
       '/admin/dashboard/check-in',
       '/admin/dashboard/account'
     ]

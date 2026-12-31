@@ -11,6 +11,18 @@ ExpoOS is MIT-licensed, self-hostable event management software. It grew out of 
 - Use Bun and update `bun.lock` when changing dependencies.
 - Use Context7 for current library, framework, SDK, API, CLI, and cloud service documentation. Resolve the library ID unless it was supplied, select the version that matches the project, and query with the full question.
 
+## Build the interface
+
+Read [DESIGN.md](DESIGN.md) before adding or changing a page, and follow it. In particular:
+
+- Use the pickers in `src/components/ui`: `select` for short fixed lists, `search-select` for long lists such as currencies or members, `suggest-input` for free text with suggestions such as country, and `date-picker` for dates. Don't add a native `<select>`, `<datalist>` or date input, and don't build another dropdown. For a time of day, use `Input` with `type='time'`.
+- Label `SearchSelect`, `SuggestInput` and `DatePicker` by wrapping them in `Field` from `src/features/workspace/components/forms.tsx`. Don't rely on `aria-*` props: the pickers drop the ones they don't declare, and TypeScript won't warn you. `Select` also takes `id` and `aria-label`.
+- Use theme color tokens, not raw palette classes such as `text-teal-600` or `bg-amber-100`.
+- Keep touch targets at least 44px. Use the default `Button` size, because `sm`, `xs` and `icon-sm` stay small on touch screens.
+- Confirm actions with `ConfirmDialog` from `src/components/ui/confirm-dialog.tsx` and show errors on the page with `role='alert'`. Don't use `window.confirm` or `alert`.
+- Head dashboard pages with `PageShell` or `PageHeader`. Headings inside panels and sheets are `text-base font-semibold`, not uppercase.
+- Give a new sidebar entry an icon that no other entry uses.
+
 ## Verify changes
 
 - Run `bun run check` for lint, type checks, and tests after code changes. Run `bun run build` when a change could affect the production build.

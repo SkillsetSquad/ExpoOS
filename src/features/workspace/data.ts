@@ -129,8 +129,13 @@ export async function workspaceEvents(
   }
   return events
     .map((event) => {
-      const canManage = managesWorkspace(member.role) || event.managerId === member.id;
+      const canManageWorkspace = managesWorkspace(member.role);
+      const canManage = canManageWorkspace || event.managerId === member.id;
       const { id, name, slug, status, city } = event;
+      const permissions = grants.get(id) ?? [];
+      const areas = eventAreasFor(canManage ? 'ADMIN' : member.role, permissions);
+      // Event settings managers keep their existing areas. Company access needs an explicit Sales grant.
+      const canAccessCompanies = canManageWorkspace || permissions.includes('SALES');
       return {
         id,
         name,
@@ -141,7 +146,7 @@ export async function workspaceEvents(
         startDate: isoDate(event.startDate),
         endDate: isoDate(event.endDate),
         logoUrl: imageUrl(event, 'logo'),
-        areas: eventAreasFor(canManage ? 'ADMIN' : member.role, grants.get(id) ?? [])
+        areas: canAccessCompanies ? areas : areas.filter((area) => area !== 'companies')
       };
     })
     .filter((event) => event.areas.length > 0);
