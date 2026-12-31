@@ -1,4 +1,5 @@
 // Shared by server and client code. Keep zod and server imports out so pages ship less JavaScript.
+import type { EventDetails } from './event-types';
 
 export const organizationId = 1;
 export const dashboard = '/admin/dashboard';
@@ -9,7 +10,10 @@ export type EventArea = (typeof eventAreas)[number];
 export type WorkspaceRole = 'OWNER' | 'ADMIN' | 'STAFF';
 export type EventPermission = 'SALES' | 'CHECK_IN';
 export type Grant = { eventId: string; permission: EventPermission };
-export type WorkspaceEvent = { id: string; name: string; areas: EventArea[] };
+export type WorkspaceEvent = Pick<
+  EventDetails,
+  'id' | 'name' | 'slug' | 'status' | 'city' | 'startDate' | 'endDate' | 'logoUrl'
+> & { canManage: boolean; areas: EventArea[] };
 export type InvitationStatus = 'pending' | 'accepted' | 'expired' | 'revoked';
 export type DeliveryState = 'sent' | 'sending' | 'unconfirmed' | 'browser';
 
@@ -26,6 +30,12 @@ export const permissionLabels: Record<EventPermission, string> = {
 export function eventPath(id: string, area?: EventArea) {
   return dashboard + '/events/' + id + (area ? '/' + area : '');
 }
+
+export function eventEditPath(id: string) {
+  return eventPath(id) + '/edit';
+}
+
+export const newEventPath = dashboard + '/events/new';
 
 export function managesWorkspace(role?: WorkspaceRole): boolean {
   return role === 'OWNER' || role === 'ADMIN';

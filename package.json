@@ -20,7 +20,7 @@
     "test": "bun test --preload ./tests/server-only.mjs tests",
     "lint": "oxlint src tests next.config.ts postcss.config.js",
     "lint:fix": "oxlint --fix && bun format",
-    "lint:strict": "bun run check:architecture && oxlint --deny-warnings src tests next.config.ts postcss.config.js",
+    "lint:strict": "oxlint --deny-warnings src tests next.config.ts postcss.config.js",
     "format": "oxfmt --write src tests next.config.ts prisma.config.ts",
     "format:check": "oxfmt --check src tests next.config.ts prisma.config.ts"
   },

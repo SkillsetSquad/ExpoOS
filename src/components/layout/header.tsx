@@ -1,4 +1,4 @@
-import { EventSwitcher } from '@/features/workspace/components/navigation';
+import { EventSwitcher } from '@/features/workspace/components/event-switcher';
 import { Separator } from '../ui/separator';
 import { Breadcrumbs } from '../breadcrumbs';
 import SearchInput from '../search-input';

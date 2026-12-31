@@ -118,8 +118,39 @@ model Organization {
   audit       AuditEntry[]
 }
 
+enum EventStatus {
+  DRAFT
+  PLANNING
+  PUBLISHED
+  LIVE
+  COMPLETED
+  CANCELLED
+}
+
+model EventImage {
+  eventId String
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  kind    String
+  data    Bytes
+
+  @@id([eventId, kind])
+}
+
 model Event {
-  id             String        @id @default(cuid())
+  id                 String      @id @default(cuid())
+  slug               String      @unique
+  status             EventStatus @default(DRAFT)
+  everPublished      Boolean     @default(false)
+  revision           Int         @default(0)
+  country            String?
+  city               String?
+  venue              String?
+  expectedAttendance Int?
+  revenueTarget      Decimal?    @db.Decimal(18,3)
+  expenseBudget      Decimal?    @db.Decimal(18,3)
+  managerId          String?
+  manager            Membership? @relation(fields: [managerId], references: [id], onDelete: SetNull)
+  images             EventImage[]
   organizationId Int
   organization   Organization  @relation(fields: [organizationId], references: [id])
   name           String
@@ -131,10 +162,12 @@ model Event {
   staff          EventGrant[]
   inviteGrants   InviteGrant[]
 
+  @@index([managerId])
   @@index([organizationId, createdAt, id])
 }
 
 model Membership {
+  managedEvents Event[]
   id             String        @id @default(cuid())
   organizationId Int
   organization   Organization  @relation(fields: [organizationId], references: [id])

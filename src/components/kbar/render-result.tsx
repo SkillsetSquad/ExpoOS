@@ -15,6 +15,8 @@ export default function RenderResults() {
   return (
     <KBarResults
       items={results}
+      // kbar calls this as a function for each row, so it never mounts as a component.
+      // oxlint-disable-next-line react/no-unstable-nested-components
       onRender={({ item, active }) =>
         typeof item === 'string' ? (
           <div className='text-muted-foreground px-4 pt-3 pb-1 text-xs font-medium tracking-wider uppercase'>

@@ -9,7 +9,8 @@ import {
   tokenFromRequest
 } from '@/features/workspace/invitations';
 import { changeMembership } from '@/features/workspace/members';
-import { saveEvent, updateOrganization } from '@/features/workspace/settings';
+import { saveEvent } from '@/features/workspace/events';
+import { updateOrganization } from '@/features/workspace/settings';
 import { input, recordId } from '@/features/workspace/validation';
 import { requireAppOrigin } from '@/server/request-origin';
 

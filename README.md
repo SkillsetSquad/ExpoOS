@@ -62,7 +62,15 @@ You’ll need Node.js 22, Bun, and a dedicated PostgreSQL database.
 
 Apply the database migrations with `bun run db:deploy` and regenerate the Prisma client with `bun run db:generate` before building. Restart the app with the new release. Existing organizations and owner accounts keep their access.
 
-Team members keep their accounts and credentials. Invite their existing email addresses from **Team**. Owners and admins can access all events. Only the owner manages Admin access. Removing or demoting an admin revokes the pending invitations they sent. Staff can have Sales, Check-in, or both for each assigned event. Organization currency and timezone changes apply to new events.
+Team members keep their accounts and credentials. Invite their existing email addresses from **Team**. Owners and admins can access all events. Only the owner manages Admin access. Removing or demoting an admin revokes the pending invitations they sent. Staff can have Sales, Check-in, or both for each assigned event. New events start with the organization currency and timezone. Change them per event in **Events**. Owners and admins can assign one active team member as event manager. That person can manage the event, its targets, branding and publication, and use all its operational areas. Only owners and admins can create events or change the assignment. Removing the assignment preserves separate Sales and Check-in permissions.
+
+### Event profiles and external websites
+
+Save an event before uploading its logo and banner. Uploads accept still PNG, JPEG and WebP files up to 5 MB and 24 megapixels each. Optimized WebP files live in PostgreSQL and are included in database backups.
+
+Publish an event with both dates set to expose its profile. The first Published or Live save locks the slug permanently. External websites can read `GET /api/public/events/{slug}` without a login. The JSON includes name, slug, status, country, city, venue, startDate, endDate, timezone, currency, logoUrl and bannerUrl. Dates use YYYY-MM-DD; both can be null on visible Completed or Cancelled profiles. Missing images return null URLs. Attendance goals, financial targets and staff information stay private.
+
+Draft and Planning return 404 for both the profile and its images. Completed and Cancelled remain visible only for previously published or live events. The API permits cross-origin reads and requests no caching. A website consuming the API should handle missing or withdrawn events.
 
 ### Email and production settings
 

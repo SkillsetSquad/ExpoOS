@@ -4,6 +4,7 @@ import { OperationError } from '@/server/entrypoint-policy';
 import {
   allEventIds,
   audit,
+  auditMany,
   grantEventIds,
   replaceGrants,
   requireManager,
@@ -65,6 +66,25 @@ export function changeMembership(userId: string, id: string, revision: number, b
         revision: { increment: 1 }
       }
     });
+    if (!change) {
+      const cleared = await tx.event.updateManyAndReturn({
+        where: { organizationId, managerId: id },
+        data: { managerId: null, revision: { increment: 1 } },
+        select: { id: true, name: true }
+      });
+      if (cleared.length)
+        await auditMany(
+          tx,
+          cleared.map((event) => ({
+            action: 'event.updated',
+            actor: manager.user,
+            eventId: event.id,
+            targetId: event.id,
+            targetLabel: event.name,
+            details: { before: { manager: member.user.name }, after: { manager: null } }
+          }))
+        );
+    }
     await replaceGrants(tx, id, grants);
     const adminAccessChanged = (member.role === 'ADMIN') !== (change?.role === 'ADMIN');
     await audit(tx, {

@@ -2,16 +2,15 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
-  useOptimistic,
+  useRef,
   useState,
-  useTransition,
   type ReactNode
 } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { navGroups } from '@/config/nav-config';
 import type { NavGroup } from '@/types';
 import {
@@ -23,14 +22,42 @@ import {
   type WorkspaceEvent,
   type WorkspaceRole
 } from '../model';
+import { UnsavedChangesDialog } from './unsaved-changes-dialog';
 
-const WorkspaceNavigation = createContext({
+export type SwitchGuard = { save: () => Promise<boolean>; name: string };
+
+type Nav = {
+  role?: WorkspaceRole;
+  organizationName: string;
+  groups: NavGroup[];
+  events: WorkspaceEvent[];
+  eventId: string | undefined;
+  homePath: string;
+  guardRef: { current: SwitchGuard | null };
+  navigate: (path: string) => void;
+  guardNavigation: (path: string) => boolean;
+};
+
+const WorkspaceNavigation = createContext<Nav>({
   organizationName: 'ExpoOS',
-  groups: [] as NavGroup[],
-  events: [] as WorkspaceEvent[],
-  eventId: undefined as string | undefined,
-  homePath: workspaceHome
+  groups: [],
+  events: [],
+  eventId: undefined,
+  homePath: workspaceHome,
+  guardRef: { current: null },
+  navigate: () => {},
+  guardNavigation: () => false
 });
+
+export function useSwitchGuard(guard: SwitchGuard | null): void {
+  const { guardRef } = useContext(WorkspaceNavigation);
+  useEffect(() => {
+    guardRef.current = guard;
+    return () => {
+      guardRef.current = null;
+    };
+  }, [guardRef, guard]);
+}
 
 export function WorkspaceNavigationProvider({
   children,
@@ -49,7 +76,6 @@ export function WorkspaceNavigationProvider({
 }) {
   const path = usePathname();
   const routeEvent = path.startsWith(dashboard + '/events/') ? path.split('/')[4] : undefined;
-  // The layout is not re-rendered between dashboard pages, so remember the last event opened here.
   const [lastId, setLastId] = useState(initialId);
   if (routeEvent && routeEvent !== lastId && events.some((item) => item.id === routeEvent))
     setLastId(routeEvent);
@@ -57,13 +83,52 @@ export function WorkspaceNavigationProvider({
     events.find((item) => item.id === routeEvent) ??
     events.find((item) => item.id === lastId) ??
     events[0];
-  // The next full page load opens on the same event.
   useEffect(() => {
     if (!routeEvent || !events.some((item) => item.id === routeEvent)) return;
     const secure = lastEventCookie.startsWith('__Host-') ? '; Secure' : '';
     document.cookie =
       lastEventCookie + '=' + routeEvent + '; Path=/; SameSite=Lax; Max-Age=2592000' + secure;
   }, [routeEvent, events, lastEventCookie]);
+
+  const guardRef = useRef<SwitchGuard | null>(null);
+  const router = useRouter();
+  const [pending, setPending] = useState<{ path: string; guard: SwitchGuard } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  // True when unsaved changes hold the navigation back until the person decides.
+  const guardNavigation = useCallback((target: string) => {
+    if (!guardRef.current) return false;
+    if (!savingRef.current) setPending({ path: target, guard: guardRef.current });
+    return true;
+  }, []);
+  const navigate = useCallback(
+    (target: string) => {
+      // Staying put would neither save nor discard anything.
+      if (target !== path && !guardNavigation(target)) router.push(target);
+    },
+    [guardNavigation, router, path]
+  );
+  async function saveAndNavigate() {
+    if (!pending || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const saved = await pending.guard.save();
+      setPending(null);
+      if (saved) router.push(pending.path);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }
+  function discardAndNavigate() {
+    if (!pending || savingRef.current) return;
+    setPending(null);
+    router.push(pending.path);
+  }
+
+  const anyCanManage = events.some((e) => e.canManage);
+
   const groups = useMemo<NavGroup[]>(() => {
     const routes = navGroups[0].items.flatMap((item) => {
       const area = item.url.split('/').at(-1) as EventArea;
@@ -71,70 +136,54 @@ export function WorkspaceNavigationProvider({
       return event.areas.includes(area) ? [{ ...item, url: eventPath(event.id, area) }] : [];
     });
     const settings: NavGroup['items'] = [...navGroups[1].items];
-    if (managesWorkspace(role))
+    if (managesWorkspace(role)) {
       settings.unshift(
         { title: 'Organization', url: dashboard + '/organization', icon: 'building' },
         { title: 'Events', url: dashboard + '/events', icon: 'dashboard' },
         { title: 'Team', url: dashboard + '/team', icon: 'account' },
         { title: 'Activity', url: dashboard + '/activity', icon: 'search' }
       );
+    } else if (anyCanManage) {
+      settings.unshift({ title: 'Events', url: dashboard + '/events', icon: 'dashboard' });
+    }
     return [
       ...(routes.length ? [{ label: '', items: routes }] : []),
       { label: 'Settings', items: settings }
     ];
-  }, [role, event]);
+  }, [role, event, anyCanManage]);
 
-  // Link straight to an area, so opening it needs no redirect.
   const homePath = event ? eventPath(event.id, event.areas[0]) : workspaceHome;
 
   return (
     <WorkspaceNavigation.Provider
-      value={{ organizationName, groups, events, eventId: event?.id, homePath }}
+      value={{
+        role,
+        organizationName,
+        groups,
+        events,
+        eventId: event?.id,
+        homePath,
+        guardRef,
+        navigate,
+        guardNavigation
+      }}
     >
       {children}
+      {pending && (
+        <UnsavedChangesDialog
+          name={pending.guard.name}
+          saving={saving}
+          onSave={() => void saveAndNavigate()}
+          onDiscard={discardAndNavigate}
+          onStay={() => {
+            if (!savingRef.current) setPending(null);
+          }}
+        />
+      )}
     </WorkspaceNavigation.Provider>
   );
 }
 
 export function useWorkspaceNavigation() {
   return useContext(WorkspaceNavigation);
-}
-
-export function EventSwitcher() {
-  const { events, eventId } = useWorkspaceNavigation();
-  const router = useRouter();
-  const [switching, startSwitch] = useTransition();
-  // Shows the choice at once, while the next page is still loading.
-  const [shownId, showId] = useOptimistic(eventId);
-  if (!events.length) return null;
-
-  function select(id: string) {
-    const next = events.find((item) => item.id === id);
-    if (!next) return;
-    startSwitch(() => {
-      showId(id);
-      router.push(eventPath(id, next.areas[0]));
-    });
-  }
-  return (
-    <div className='min-w-0 shrink'>
-      <label className='sr-only' htmlFor='workspace-event'>
-        Event
-      </label>
-      <NativeSelect
-        id='workspace-event'
-        size='sm'
-        value={shownId ?? ''}
-        aria-busy={switching}
-        onChange={(event) => select(event.target.value)}
-        className='max-w-28 sm:max-w-52'
-      >
-        {events.map((item) => (
-          <NativeSelectOption key={item.id} value={item.id}>
-            {item.name}
-          </NativeSelectOption>
-        ))}
-      </NativeSelect>
-    </div>
-  );
 }

@@ -10,12 +10,14 @@ import {
   organizationId,
   type AuditAction,
   type Grant,
-  type WorkspaceEvent
+  type WorkspaceEvent,
+  type WorkspaceRole
 } from './model';
+import type { ImageKind } from './event-types';
 import { recordId } from './validation';
 
 export type Transaction = Prisma.TransactionClient;
-type Database = Transaction | PrismaClient;
+export type Database = Transaction | PrismaClient;
 
 const maxAttempts = 10;
 
@@ -74,16 +76,50 @@ export async function requireManager(db: Database, userId: string) {
   return member;
 }
 
+type MemberScope = { id: string; role: WorkspaceRole };
+
+/** Events this member may open: all for owners and admins, otherwise managed or assigned ones. */
+export function visibleEvents({ id, role }: MemberScope): Prisma.EventWhereInput {
+  if (managesWorkspace(role)) return { organizationId };
+  return { organizationId, OR: [{ managerId: id }, { staff: { some: { membershipId: id } } }] };
+}
+
+/** Events this member may edit: all for owners and admins, otherwise the ones they manage. */
+export function editableEvents({ id, role }: MemberScope): Prisma.EventWhereInput {
+  return managesWorkspace(role) ? { organizationId } : { organizationId, managerId: id };
+}
+
+export function isoDate(value: Date | null) {
+  return value?.toISOString().slice(0, 10) ?? null;
+}
+
+export function imageUrl(
+  event: { id: string; revision: number; images: { kind: string }[] },
+  kind: ImageKind
+) {
+  return event.images.some((image) => image.kind === kind)
+    ? '/api/events/' + event.id + '/' + kind + '?v=' + event.revision
+    : null;
+}
+
 export async function workspaceEvents(
   member: NonNullable<Awaited<ReturnType<typeof activeMembership>>>
 ): Promise<WorkspaceEvent[]> {
   const events = await getPrisma().event.findMany({
-    where: {
-      organizationId,
-      ...(managesWorkspace(member.role) ? {} : { staff: { some: { membershipId: member.id } } })
-    },
+    where: visibleEvents(member),
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-    select: { id: true, name: true }
+    select: {
+      id: true,
+      name: true,
+      slug: true,
+      status: true,
+      city: true,
+      startDate: true,
+      endDate: true,
+      revision: true,
+      managerId: true,
+      images: { select: { kind: true } }
+    }
   });
   const grants = new Map<string, Array<(typeof member.grants)[number]['permission']>>();
   for (const grant of member.grants) {
@@ -92,10 +128,22 @@ export async function workspaceEvents(
     grants.set(grant.eventId, permissions);
   }
   return events
-    .map((event) => ({
-      ...event,
-      areas: eventAreasFor(member.role, grants.get(event.id) ?? [])
-    }))
+    .map((event) => {
+      const canManage = managesWorkspace(member.role) || event.managerId === member.id;
+      const { id, name, slug, status, city } = event;
+      return {
+        id,
+        name,
+        slug,
+        status,
+        city,
+        canManage,
+        startDate: isoDate(event.startDate),
+        endDate: isoDate(event.endDate),
+        logoUrl: imageUrl(event, 'logo'),
+        areas: eventAreasFor(canManage ? 'ADMIN' : member.role, grants.get(id) ?? [])
+      };
+    })
     .filter((event) => event.areas.length > 0);
 }
 

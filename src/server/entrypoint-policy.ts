@@ -25,11 +25,18 @@ export class CookieResult<Result> {
   ) {}
 }
 
+/** A private WebP image. Its URL must change whenever the image does, so it can be cached. */
+export class ImageResult {
+  constructor(readonly data: Uint8Array) {}
+}
+
 type Operation<Result> = (input: OperationInput, identity: Identity) => Promise<Result>;
 
 const anonymous: Identity = { userId: null };
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
 const maxBodyBytes = 64 * 1024;
+// One 5 MB file plus room for the multipart boundaries and the other fields.
+const maxUploadBytes = 5 * 1024 * 1024 + 16 * 1024;
 const maxQueryLength = 8 * 1024;
 const responseHeaders = {
   'Cache-Control': 'no-store',
@@ -45,7 +52,7 @@ const errorMessages = {
   409: 'Conflict',
   413: 'Request body too large',
   414: 'Query string too long',
-  415: 'Expected an application/json request body',
+  415: 'Unsupported request body type',
   429: 'Too many attempts',
   500: 'Internal server error',
   503: 'Service unavailable'
@@ -83,30 +90,39 @@ function isAllowedBrowserRequest(request: Request): boolean {
   return safeMethods.has(request.method) || request.headers.get('X-ExpoOS-Request') === '1';
 }
 
-async function readJsonBody(
-  request: Request
+async function readBody(
+  request: Request,
+  multipart: boolean
 ): Promise<{ body: unknown; rawBody?: string } | { status: 400 | 413 | 415 }> {
   if (request.body === null) return { body: undefined };
   if (safeMethods.has(request.method)) return { status: 400 };
 
   const mediaType = request.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase();
-  if (mediaType !== 'application/json') return { status: 415 };
+  if (mediaType !== (multipart ? 'multipart/form-data' : 'application/json'))
+    return { status: 415 };
+  const limit = multipart ? maxUploadBytes : maxBodyBytes;
   const contentLength = Number(request.headers.get('Content-Length'));
-  if (contentLength > maxBodyBytes) return { status: 413 };
+  if (contentLength > limit) return { status: 413 };
 
   const reader = request.body.getReader();
-  const bytes = new Uint8Array(maxBodyBytes);
+  const bytes = new Uint8Array(limit);
   let offset = 0;
   try {
     for (;;) {
       const chunk = await reader.read();
       if (chunk.done) break;
-      if (offset + chunk.value.byteLength > maxBodyBytes) {
+      if (offset + chunk.value.byteLength > limit) {
         void reader.cancel().catch(() => {});
         return { status: 413 };
       }
       bytes.set(chunk.value, offset);
       offset += chunk.value.byteLength;
+    }
+    if (multipart) {
+      const form = await new Response(bytes.subarray(0, offset), {
+        headers: { 'Content-Type': request.headers.get('Content-Type')! }
+      }).formData();
+      return { body: form };
     }
     const rawBody = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset));
     const body: unknown = JSON.parse(rawBody);
@@ -122,7 +138,11 @@ export function createEntrypoints(
   readIdentity: ReadIdentity,
   reportUnexpectedError?: (error: unknown, request: Request) => void
 ) {
-  function defineRoute<Result>(policy: AccessPolicy, operation: Operation<Result>) {
+  function defineRoute<Result>(
+    policy: AccessPolicy,
+    operation: Operation<Result>,
+    format: 'json' | 'multipart' = 'json'
+  ) {
     return async function handle(
       request: Request,
       context?: { params: Promise<Record<string, string | string[]>> }
@@ -145,16 +165,32 @@ export function createEntrypoints(
           !request.headers.get('content-type')?.startsWith('application/json')
         )
           return errorResponse(415);
-        const payload = await readJsonBody(rawAuth ? request.clone() : request);
-        if ('status' in payload) return errorResponse(payload.status);
+        const payload = await readBody(rawAuth ? request.clone() : request, format === 'multipart');
+        if ('status' in payload) {
+          if (payload.status === 415)
+            return Response.json(
+              {
+                error:
+                  format === 'multipart'
+                    ? 'Expected a multipart/form-data request body'
+                    : 'Expected an application/json request body'
+              },
+              { status: 415, headers: responseHeaders }
+            );
+          return errorResponse(payload.status);
+        }
 
         const { body, rawBody } = payload;
         const input = { params: (await context?.params) ?? {}, query, body, rawBody, request };
         const result = await operation(input, access.identity);
         if (result instanceof Response && policy === 'public') return result;
-        if (result instanceof Uint8Array) {
-          return new Response(Uint8Array.from(result), {
-            headers: { ...responseHeaders, 'Content-Type': 'image/webp' }
+        if (result instanceof ImageResult) {
+          return new Response(new Uint8Array(result.data), {
+            headers: {
+              ...responseHeaders,
+              'Cache-Control': 'private, max-age=31536000, immutable',
+              'Content-Type': 'image/webp'
+            }
           });
         }
         if (result instanceof CookieResult) {

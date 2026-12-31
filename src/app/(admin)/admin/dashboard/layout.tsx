@@ -1,8 +1,6 @@
 import KBar from '@/components/kbar';
 import AppSidebar from '@/components/layout/app-sidebar';
 import Header from '@/components/layout/header';
-import { InfoSidebar } from '@/components/layout/info-sidebar';
-import { InfobarProvider } from '@/components/ui/infobar';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { requireAccount } from '@/server/admin-session';
 import { lastEventCookie, workspaceAccess } from '@/features/workspace/access';
@@ -58,15 +56,12 @@ export default async function DashboardLayout({ children }: { children: React.Re
               className='md:ring-foreground/10 min-h-0 min-w-0 overflow-hidden outline-none md:ring-1 md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-0.5'
             >
               <Header />
-              <InfobarProvider defaultOpen={false} className='min-h-0'>
-                <div
-                  data-slot='page-scroller'
-                  className='flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto'
-                >
-                  {children}
-                </div>
-                <InfoSidebar side='right' />
-              </InfobarProvider>
+              <div
+                data-slot='page-scroller'
+                className='flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto'
+              >
+                {children}
+              </div>
             </SidebarInset>
           </SidebarProvider>
         </KBar>

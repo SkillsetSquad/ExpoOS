@@ -9,7 +9,15 @@ import { PipelineRoad } from './pipeline-road';
 import { SampleNotice } from './sample-notice';
 import { DueTag, StageTag } from './stage-tag';
 
-export function OverviewView({ name, eventId }: { name: string; eventId: string }) {
+export function OverviewView({
+  name,
+  eventId,
+  summary
+}: {
+  name: string;
+  eventId: string;
+  summary: React.ReactNode;
+}) {
   const leadsPath = eventPath(eventId, 'leads');
   const followUps = sampleLeads
     .filter((item) => item.due <= 1 && item.stage !== 'booked')
@@ -19,6 +27,7 @@ export function OverviewView({ name, eventId }: { name: string; eventId: string 
   return (
     <main className='space-y-4 p-4 md:p-6'>
       <PageHeader title='Dashboard' description={`Welcome, ${name}`} />
+      {summary}
       <SampleNotice />
       <PipelineRoad leads={sampleLeads} leadsPath={leadsPath} />
       <div className='grid items-start gap-4 xl:grid-cols-[2fr_1fr]'>

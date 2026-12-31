@@ -3,6 +3,8 @@ import { CheckInView } from '@/features/crm/components/checkin-view';
 import { LeadsView } from '@/features/crm/components/leads-view';
 import { OverviewView } from '@/features/crm/components/overview-view';
 import { enterEvent } from '@/features/workspace/access';
+import { EventSummary } from '@/features/workspace/components/event-summary';
+import { managedEvent } from '@/features/workspace/event-data';
 import { eventAreas, type EventArea } from '@/features/workspace/model';
 
 type EventPageProps = { params: Promise<{ eventId: string; area: string }> };
@@ -29,13 +31,19 @@ export async function generateMetadata({ params }: EventPageProps) {
 export default async function EventWorkspacePage({ params }: EventPageProps) {
   const { eventId, area } = await params;
   const page = requireEventArea(area);
-  const { user } = await enterEvent(eventId, page);
+  const { user, event } = await enterEvent(eventId, page);
   switch (page) {
     case 'overview':
-      return <OverviewView name={user.name} eventId={eventId} />;
+      return (
+        <OverviewView
+          name={user.name}
+          eventId={eventId}
+          summary={event.canManage ? <EventSummary event={await managedEvent(eventId)} /> : null}
+        />
+      );
     case 'leads':
-      return <LeadsView />;
+      return <LeadsView key={eventId} />;
     case 'check-in':
-      return <CheckInView />;
+      return <CheckInView key={eventId} />;
   }
 }

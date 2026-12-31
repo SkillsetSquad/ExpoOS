@@ -1,5 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { EventPreview } from '@/features/workspace/components/event-preview';
+
+test('event preview shows a venue without a city or country', () => {
+  const html = renderToStaticMarkup(
+    createElement(EventPreview, {
+      name: 'Preview',
+      status: 'DRAFT',
+      startDate: '',
+      endDate: '',
+      venue: 'Expo Hall',
+      city: '',
+      country: '',
+      images: { logo: null, banner: null }
+    })
+  );
+  assert.match(html, /Expo Hall/);
+});
 import { appHost, appOrigin } from '@/features/auth/config';
 import { authEndpoint } from '@/features/auth/operations';
 import { invitationStatus } from '@/features/workspace/invitations';

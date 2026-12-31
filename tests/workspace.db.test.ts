@@ -1,6 +1,8 @@
 // Runs against a real PostgreSQL database and is skipped without TEST_DATABASE_URL.
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import sharp from 'sharp';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { text } from 'node:stream/consumers';
 import type { AddressInfo } from 'node:net';
@@ -16,9 +18,12 @@ import {
   manageInvitation,
   newInvitationLink
 } from '@/features/workspace/invitations';
+import { readImage, saveImage } from '@/features/workspace/event-media';
 import { changeMembership } from '@/features/workspace/members';
 import { organizationId } from '@/features/workspace/model';
-import { saveEvent, updateOrganization } from '@/features/workspace/settings';
+import { publicEvent } from '@/features/workspace/public-event';
+import { saveEvent } from '@/features/workspace/events';
+import { updateOrganization } from '@/features/workspace/settings';
 import { withPrisma } from '@/server/db/prisma';
 import type { PrismaClient } from '@prisma/expoos-client';
 
@@ -185,6 +190,52 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
     await authPost('request-password-reset', { email: user.email });
     assert.ok(emailed(user.email, /reset=([\w-]+)/));
   });
+
+  database(
+    'unchanged normalized values preserve revision and audit while stale writes still conflict',
+    async (db) => {
+      await createOwner(db);
+      const draft = {
+        name: 'Exact amounts',
+        startDate: null,
+        endDate: null,
+        revenueTarget: '999999999999999.123',
+        expenseBudget: '12.300'
+      };
+      const created = await saveEvent('owner', draft);
+      const unchanged = await saveEvent(
+        'owner',
+        {
+          ...draft,
+          name: ' Exact amounts ',
+          revenueTarget: '999999999999999.123',
+          expenseBudget: '12.3',
+          revision: 0
+        },
+        created.id
+      );
+      assert.equal(unchanged.revision, 0);
+      assert.equal(await db.auditEntry.count({ where: { action: 'event.updated' } }), 0);
+      const changed = await saveEvent(
+        'owner',
+        { ...draft, revenueTarget: '999999999999999.124', revision: 0 },
+        created.id
+      );
+      assert.equal(changed.revision, 1);
+      assert.equal(await db.auditEntry.count({ where: { action: 'event.updated' } }), 1);
+      await assert.rejects(saveEvent('owner', { ...draft, revision: 0 }, created.id), {
+        status: 409
+      });
+      await assert.rejects(
+        saveEvent(
+          'owner',
+          { ...draft, revenueTarget: '999999999999999.124', revision: 0 },
+          created.id
+        ),
+        { status: 409 }
+      );
+    }
+  );
 
   database(
     'an abandoned setup keeps its locale and its old owner invitation cannot be used',
@@ -522,14 +573,14 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
         'owner',
         {
           ...originalEvent,
-          original: originalEvent,
+          revision: 0,
           startDate: '2027-02-05',
           endDate: '2027-02-06'
         },
         id
       );
       await assert.rejects(
-        saveEvent('owner', { ...originalEvent, original: originalEvent, name: 'Stale rename' }, id),
+        saveEvent('owner', { ...originalEvent, revision: 0, name: 'Stale rename' }, id),
         { status: 409 }
       );
       const fresh = await db.event.findUniqueOrThrow({ where: { id } });
@@ -724,18 +775,184 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
     assert.equal(await db.user.count(), 2);
   });
 
+  database(
+    'concurrent event writers cannot overwrite the same revision or duplicate slugs',
+    async (db) => {
+      await createOwner(db);
+      const draft = { name: 'Annual Expo', startDate: null, endDate: null };
+      const pair = await Promise.all([saveEvent('owner', draft), saveEvent('owner', draft)]);
+      assert.deepEqual((await db.event.findMany()).map((e) => e.slug).toSorted(), [
+        'annual-expo',
+        'annual-expo-2'
+      ]);
+      const updates = await Promise.allSettled(
+        ['London', 'Paris'].map((city) =>
+          saveEvent('owner', { ...draft, revision: 0, city }, pair[0].id)
+        )
+      );
+      assert.equal(updates.filter((result) => result.status === 'fulfilled').length, 1);
+      const conflict = updates.find((result) => result.status === 'rejected');
+      assert.equal(conflict?.reason.status, 409);
+      assert.equal(await db.auditEntry.count({ where: { action: 'event.updated' } }), 1);
+    }
+  );
+
+  database('scoped managers lose management but retain unrelated staff grants', async (db) => {
+    await createOwner(db);
+    const managerId = await join(db, 'owner', 'editor', 'STAFF');
+    const draft = { name: 'Fair', startDate: null, endDate: null };
+    const a = await saveEvent('owner', { ...draft, managerId });
+    const b = await saveEvent('owner', draft);
+    await changeMembership('owner', managerId, 0, {
+      role: 'STAFF',
+      grants: [{ eventId: b.id, permission: 'CHECK_IN' }]
+    });
+    const list = async () => workspaceEvents((await activeMembership(db, 'editor'))!);
+    assert.deepEqual(
+      (await list()).map((e) => e.areas),
+      [['overview', 'leads', 'check-in'], ['check-in']]
+    );
+    await assert.rejects(saveEvent('editor', { ...draft, revision: 0, managerId: null }, a.id), {
+      status: 403
+    });
+    await assert.rejects(saveEvent('editor', { ...draft, revision: 0 }, b.id), { status: 404 });
+    await saveEvent(
+      'editor',
+      {
+        ...draft,
+        revision: 0,
+        status: 'PLANNING',
+        revenueTarget: '123456789012345.123',
+        expenseBudget: '0'
+      },
+      a.id
+    );
+    assert.equal(
+      (await db.event.findUniqueOrThrow({ where: { id: a.id } })).revenueTarget?.toFixed(),
+      '123456789012345.123'
+    );
+    await saveEvent('owner', { ...draft, revision: 1, managerId: null }, a.id);
+    assert.deepEqual(
+      (await list()).map((e) => e.id),
+      [b.id]
+    );
+    await assert.rejects(saveEvent('editor', { ...draft, revision: 2 }, a.id), { status: 404 });
+    await saveEvent('owner', { ...draft, revision: 2, managerId }, a.id);
+    await changeMembership('owner', managerId, 1);
+    assert.equal((await db.event.findUniqueOrThrow({ where: { id: a.id } })).managerId, null);
+  });
+
+  database(
+    'public API and WebP assets follow publication history and revision locks',
+    async (db) => {
+      await createOwner(db);
+      const draft = { name: 'Trade Fair', startDate: null, endDate: null };
+      const { id } = await saveEvent('owner', draft);
+      const slug = 'trade-fair';
+      const dates = { startDate: '2027-02-01', endDate: '2027-02-02' };
+      const edit = (revision: number, status: string, extra = {}) =>
+        saveEvent('owner', { ...draft, ...dates, revision, status, ...extra }, id);
+      const visibility = async (code: number) => {
+        for (const kind of [undefined, 'logo']) {
+          const result = await publicEvent(slug, kind);
+          assert.equal(result.status, code);
+          assert.equal(result.headers.get('access-control-allow-origin'), '*');
+          assert.equal(result.headers.get('cache-control'), 'no-store');
+        }
+      };
+      await assert.rejects(saveEvent('owner', { ...draft, slug }), { status: 409 });
+      await assert.rejects(edit(0, 'LIVE', draft), { status: 400 });
+      await assert.rejects(edit(0, 'PUBLISHED', draft), { status: 400 });
+      await assert.rejects(edit(0, 'DRAFT', { expenseBudget: '-1' }), { status: 400 });
+      const form = new FormData();
+      form.set('revision', '0');
+      form.set('file', new Blob(['not a JPEG']), 'bad.jpg');
+      await assert.rejects(saveImage('owner', id, 'logo', form), { status: 400 });
+      const animated = await readFile('tests/fixtures/animated.png');
+      const metadata = await sharp(animated).metadata();
+      assert.equal(metadata.format, 'png');
+      assert.equal(metadata.pages, undefined);
+      assert.equal((animated.toString('latin1').match(/fcTL/g) ?? []).length, 2);
+      form.set('file', new Blob([new Uint8Array(animated)]), 'animated.png');
+      await assert.rejects(saveImage('owner', id, 'logo', form), { status: 400 });
+      const png = await sharp({ create: { width: 12, height: 12, channels: 3, background: 'red' } })
+        .png()
+        .toBuffer();
+      form.set('file', new Blob([Uint8Array.from(png)]), 'logo.png');
+      await saveImage('owner', id, 'logo', form);
+      await assert.rejects(saveImage('owner', id, 'logo', form), { status: 409 });
+      assert.equal((await sharp(await readImage('owner', id, 'logo')).metadata()).format, 'webp');
+      await visibility(404);
+      await edit(1, 'CANCELLED');
+      await visibility(404);
+      await edit(2, 'PUBLISHED', { expectedAttendance: 100, revenueTarget: '22.00' });
+      await visibility(200);
+      const body = await (await publicEvent(slug)).json();
+      assert.deepEqual(Object.keys(body).toSorted(), [
+        'bannerUrl',
+        'city',
+        'country',
+        'currency',
+        'endDate',
+        'logoUrl',
+        'name',
+        'slug',
+        'startDate',
+        'status',
+        'timezone',
+        'venue'
+      ]);
+      assert.equal(body.logoUrl, appOrigin + '/api/public/events/trade-fair/logo');
+      await edit(3, 'DRAFT');
+      await visibility(404);
+      await assert.rejects(edit(4, 'PLANNING', { slug: 'new-url' }), { status: 409 });
+      await edit(4, 'COMPLETED');
+      await visibility(200);
+      await edit(5, 'CANCELLED');
+      await visibility(200);
+      await edit(6, 'PLANNING');
+      await visibility(404);
+      await edit(7, 'LIVE');
+      await visibility(200);
+      form.delete('file');
+      form.set('remove', '1');
+      form.set('revision', '8');
+      await saveImage('owner', id, 'logo', form);
+      assert.equal((await publicEvent(slug, 'logo')).status, 404);
+      assert.equal(await db.eventImage.count(), 0);
+    }
+  );
+
   database('staff see only assigned events and cannot manage the workspace', async (db) => {
     await createOwner(db);
     const first = await saveEvent('owner', { name: 'First', startDate: null, endDate: null });
-    await saveEvent('owner', { name: 'Second', startDate: null, endDate: null });
+    const second = await saveEvent('owner', { name: 'Second', startDate: null, endDate: null });
     const staff = await join(db, 'owner', 'staff', 'STAFF');
     await changeMembership('owner', staff, 0, {
       role: 'STAFF',
       grants: [{ eventId: first.id, permission: 'CHECK_IN' }]
     });
 
+    const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } })
+      .png()
+      .toBuffer();
+    for (const event of [first, second]) {
+      const form = new FormData();
+      form.set('revision', '0');
+      form.set('file', new Blob([new Uint8Array(png)]), 'logo.png');
+      await saveImage('owner', event.id, 'logo', form);
+    }
+    assert.equal(
+      (await sharp(await readImage('staff', first.id, 'logo')).metadata()).format,
+      'webp'
+    );
+    await assert.rejects(readImage('staff', second.id, 'logo'), { status: 404 });
+
     const events = await workspaceEvents((await activeMembership(db, 'staff'))!);
-    assert.deepEqual(events, [{ id: first.id, name: 'First', areas: ['check-in'] }]);
+    assert.deepEqual(
+      events.map(({ id, name, areas, canManage }) => ({ id, name, areas, canManage })),
+      [{ id: first.id, name: 'First', areas: ['check-in'], canManage: false }]
+    );
     await assert.rejects(invite('staff', 'friend'), { status: 403 });
     await assert.rejects(saveEvent('staff', { name: 'Third', startDate: null, endDate: null }), {
       status: 403
