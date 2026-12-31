@@ -1,0 +1,184 @@
+/* Painted frame: Funded Expo's truck colours around calm, plain work areas. */
+:root {
+  --background: #ffffff;
+  --foreground: #10282b;
+  --card: #ffffff;
+  --card-foreground: #10282b;
+  --popover: #ffffff;
+  --popover-foreground: #10282b;
+  --primary: #c2185b;
+  --primary-foreground: #ffffff;
+  --primary-edge: #860f3f;
+  --secondary: #e2f1f0;
+  --secondary-foreground: #073f44;
+  --muted: #f0f6f5;
+  --muted-foreground: #4b6568;
+  --accent: #e2f1f0;
+  --accent-foreground: #073f44;
+  --destructive: #b3261e;
+  --destructive-foreground: #ffffff;
+  --border: #d8e6e5;
+  --input: #b9cfd0;
+  --ring: #0b686e;
+  --success: #256b2a;
+  --warning: #8a5300;
+
+  /* The truck's paint. Same in both themes. */
+  --teal: #0b686e;
+  --deep: #073f44;
+  --pink: #c2185b;
+  --marigold: #f29a1f;
+  --yellow: #ffd23f;
+  --ink: #15161a;
+  --tar: #262a30;
+  --cream: #fff3d6;
+
+  --selected: var(--deep);
+  --selected-foreground: var(--cream);
+
+  --stage-new: #2f86b5;
+  --stage-contacted: #0b686e;
+  --stage-proposal: #f29a1f;
+  --stage-negotiating: #c2185b;
+  --stage-booked: #2e7d32;
+
+  --chart-1: var(--teal);
+  --chart-2: var(--pink);
+  --chart-3: var(--marigold);
+  --chart-4: #2e7d32;
+  --chart-5: #2f86b5;
+
+  --sidebar: var(--deep);
+  --sidebar-foreground: #f1faf9;
+  --sidebar-primary: var(--ink);
+  --sidebar-primary-foreground: var(--yellow);
+  --sidebar-accent: var(--yellow);
+  --sidebar-accent-foreground: var(--ink);
+  --sidebar-border: #1c5a60;
+  --sidebar-ring: var(--yellow);
+
+  --font-sans: var(--font-figtree), 'Helvetica Neue', Arial, sans-serif;
+  --font-display: var(--font-yatra), Georgia, serif;
+  --font-mono: SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  --radius: 0.625rem;
+  --spacing: 0.25rem;
+}
+
+:root.dark {
+  --background: #0e1c1e;
+  --foreground: #e8f3f2;
+  --card: #132628;
+  --card-foreground: #e8f3f2;
+  --popover: #162c2f;
+  --popover-foreground: #e8f3f2;
+  --primary: #ff7eab;
+  --primary-foreground: #33041a;
+  --primary-edge: #a83a66;
+  --secondary: #173a3d;
+  --secondary-foreground: #c2ebe8;
+  --muted: #182f32;
+  --muted-foreground: #9bbabc;
+  --accent: #1d3d40;
+  --accent-foreground: #e8f3f2;
+  --destructive: #ff8f80;
+  --destructive-foreground: #2b0503;
+  --border: #274347;
+  --input: #3a5b5f;
+  --ring: #6bcbd0;
+  --success: #82d38d;
+  --warning: #f7c062;
+  --teal: #3fb3ba;
+  --tar: #4a525d;
+  --selected: #bfe8e6;
+  --selected-foreground: #06282b;
+  --stage-new: #62b4dc;
+  --stage-contacted: #3fb3ba;
+  --stage-booked: #6cc070;
+  --sidebar: #062a2e;
+  --sidebar-border: #17494e;
+}
+
+/* The sidebar is dark teal in both themes, so its quiet text has to follow. */
+[data-slot='sidebar'] {
+  --muted: #0f555a;
+  --muted-foreground: #b3d6d5;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-edge: var(--primary-edge);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-selected: var(--selected);
+  --color-selected-foreground: var(--selected-foreground);
+  --color-warning: var(--warning);
+  --color-teal: var(--teal);
+  --color-deep: var(--deep);
+  --color-pink: var(--pink);
+  --color-marigold: var(--marigold);
+  --color-yellow: var(--yellow);
+  --color-ink: var(--ink);
+  --color-tar: var(--tar);
+  --color-cream: var(--cream);
+  --color-stage-new: var(--stage-new);
+  --color-stage-contacted: var(--stage-contacted);
+  --color-stage-proposal: var(--stage-proposal);
+  --color-stage-negotiating: var(--stage-negotiating);
+  --color-stage-booked: var(--stage-booked);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --font-display: var(--font-display);
+  --radius-xs: 2px;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+  --radius-4xl: calc(var(--radius) + 16px);
+}
+
+/* The two painted patterns used across the app. */
+@utility painted-stripe {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='10' viewBox='0 0 24 10' preserveAspectRatio='none'%3E%3Cpath fill='%23ffd23f' d='M0 0h24L12 10z'/%3E%3C/svg%3E")
+      left top / 18px 7px round no-repeat,
+    var(--pink);
+}
+
+@utility road-line {
+  background:
+    repeating-linear-gradient(90deg, var(--cream) 0 14px, transparent 14px 28px) center / 100% 2px
+      no-repeat,
+    var(--tar);
+}

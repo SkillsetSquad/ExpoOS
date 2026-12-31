@@ -26,6 +26,7 @@ import {
   SidebarMenuSubItem,
   useSidebar
 } from '@/components/ui/sidebar';
+import { BrandMark } from '@/components/brand-mark';
 import { UserAvatarProfile } from '@/components/user-avatar-profile';
 import { navGroups } from '@/config/nav-config';
 import { useAccount, signOut } from './providers';
@@ -36,16 +37,16 @@ import { usePathname, useRouter } from 'next/navigation';
 import { Icons } from '../icons';
 
 // Nav styling lives here so ui/sidebar.tsx stays identical to upstream.
-// Active = soft pill + medium weight + primary-coloured icon. Hover is the same pill at 30%,
-// so a hovered item never reads as a second active one (theme pills are tuned for this).
+// Active = a yellow number-plate pill with ink text. Hover is a faint wash of the text colour,
+// so a hovered item never reads as a second active one.
 const itemClass =
-  'text-sidebar-foreground/80 hover:bg-sidebar-accent/30 hover:text-sidebar-foreground data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground data-active:hover:bg-sidebar-accent [&>svg]:text-sidebar-foreground/60 data-active:[&>svg:first-child]:text-sidebar-primary';
+  'text-sidebar-foreground/80 hover:bg-sidebar-foreground/10 hover:text-sidebar-foreground data-active:bg-sidebar-accent data-active:font-semibold data-active:text-sidebar-accent-foreground data-active:hover:bg-sidebar-accent data-active:hover:text-sidebar-accent-foreground [&>svg]:text-sidebar-foreground/60 data-active:[&>svg:first-child]:text-sidebar-primary';
 // A parent whose child is the current page gets weight + icon colour, but not the pill:
 // only the actual page is highlighted, so there's one pill per screen.
 const branchActiveClass =
   'font-medium text-sidebar-foreground [&>svg:first-child]:text-sidebar-primary';
 const subItemClass =
-  'text-sidebar-foreground/80 hover:bg-sidebar-accent/30 hover:text-sidebar-foreground data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground data-active:hover:bg-sidebar-accent';
+  'text-sidebar-foreground/80 hover:bg-sidebar-foreground/10 hover:text-sidebar-foreground data-active:bg-sidebar-accent data-active:font-semibold data-active:text-sidebar-accent-foreground data-active:hover:bg-sidebar-accent data-active:hover:text-sidebar-accent-foreground';
 // 4px horizontal padding on the icon rail lets 32px buttons fit the 2.375rem rail
 const railPadding = 'group-data-[collapsible=icon]:px-1';
 
@@ -60,6 +61,7 @@ export default function AppSidebar() {
   return (
     <Sidebar collapsible='icon' variant='inset'>
       <SidebarHeader className={railPadding}>
+        <div aria-hidden className='painted-stripe mb-1 h-3 rounded-sm' />
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton
@@ -72,11 +74,11 @@ export default function AppSidebar() {
                 />
               }
             >
-              <span className='grid size-7 place-items-center rounded-md bg-primary text-primary-foreground'>
-                <Icons.sparkles className='size-4' aria-hidden />
-              </span>
+              <BrandMark />
               <span className='grid min-w-0 flex-1 text-left leading-tight'>
-                <span className='truncate font-semibold'>{organizationName}</span>
+                <span className='truncate font-display text-lg leading-tight'>
+                  {organizationName}
+                </span>
                 {displayName && (
                   <span className='truncate text-xs text-muted-foreground'>{displayName}</span>
                 )}
@@ -271,7 +273,7 @@ function NavMainItem({ item, activeUrl }: { item: NavItem; activeUrl?: string })
                   <Collapsible defaultOpen={childActive}>
                     <CollapsibleTrigger
                       className={cn(
-                        'flex h-7 w-full items-center gap-2 rounded-md px-2 text-xs hover:bg-sidebar-accent/30',
+                        'flex h-7 w-full items-center gap-2 rounded-md px-2 text-xs hover:bg-sidebar-foreground/10',
                         childActive && 'font-medium text-sidebar-foreground'
                       )}
                     >

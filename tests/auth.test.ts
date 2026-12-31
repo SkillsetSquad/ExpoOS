@@ -42,11 +42,16 @@ test('sync submitted autofill values without forwarding unknown fields', () => {
   });
   assert.deepEqual(values, { email: 'user@example.test' });
 });
-test('accept TOTP setup only and limit sidebar to dashboard and account', () => {
+test('accept TOTP setup only and list the expected sidebar pages', () => {
   assert.equal(authenticatorKey('otpauth://totp/test?secret=ABC'), 'ABC');
   assert.throws(() => authenticatorKey('https://example.test/?secret=ABC'));
   assert.deepEqual(
     navGroups.flatMap((group) => group.items.map((item) => item.url)),
-    ['/admin/dashboard/overview', '/admin/dashboard/account']
+    [
+      '/admin/dashboard/overview',
+      '/admin/dashboard/leads',
+      '/admin/dashboard/check-in',
+      '/admin/dashboard/account'
+    ]
   );
 });

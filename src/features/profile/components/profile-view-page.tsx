@@ -2,6 +2,7 @@
 import { authenticatorKey } from '../utils/form-schema';
 import { useState } from 'react';
 import { useAccount } from '@/components/layout/providers';
+import { PageHeader } from '@/components/layout/page-header';
 import { useAppForm } from '@/lib/form';
 import { apiClient } from '@/lib/api-client';
 import { Button } from '@/components/ui/button';
@@ -48,16 +49,26 @@ export default function ProfileViewPage() {
     }
   });
   return (
-    <main className='max-w-lg space-y-6 p-6'>
-      <h1 className='text-2xl font-semibold'>Your account</h1>
-      <p>
-        {profile?.user.fullName}
-        <br />
-        {profile?.user.username}
-      </p>
+    <main className='max-w-2xl space-y-4 p-4 md:p-6'>
+      <PageHeader
+        title='Your account'
+        description={
+          <>
+            {profile?.user.fullName} · {profile?.user.username}
+          </>
+        }
+      />
+      {message && (
+        <p
+          role='status'
+          className='bg-secondary text-secondary-foreground rounded-lg px-3 py-2 text-sm'
+        >
+          {message}
+        </p>
+      )}
       {data && !data.user.emailVerified && (
         <section className='space-y-3 rounded-xl border p-5'>
-          <h2 className='font-semibold'>Password recovery</h2>
+          <h2 className='font-bold'>Password recovery</h2>
           <p className='text-muted-foreground text-sm'>
             Confirm your email to recover your account if you forget your password. This is
             optional.
@@ -90,7 +101,7 @@ export default function ProfileViewPage() {
           void form.handleSubmit();
         }}
       >
-        <h2 className='font-semibold'>Two-factor authentication</h2>
+        <h2 className='font-bold'>Two-factor authentication</h2>
         {setup ? (
           <>
             <p>Enter this setup key in your authenticator app.</p>
@@ -123,20 +134,25 @@ export default function ProfileViewPage() {
           </form.SubmitButton>
         </form.AppForm>
       </form>
-      <Button
-        variant='outline'
-        onClick={async () => {
-          try {
-            await apiClient('/auth/revoke-other-sessions', { method: 'POST', body: '{}' });
-            setMessage('Signed out on other devices.');
-          } catch {
-            setMessage('Unable to sign out other devices.');
-          }
-        }}
-      >
-        Sign out other devices
-      </Button>
-      {message && <p role='status'>{message}</p>}
+      <section className='space-y-3 rounded-xl border p-5'>
+        <h2 className='font-bold'>Other devices</h2>
+        <p className='text-muted-foreground text-sm'>
+          End every session except the one on this device.
+        </p>
+        <Button
+          variant='outline'
+          onClick={async () => {
+            try {
+              await apiClient('/auth/revoke-other-sessions', { method: 'POST', body: '{}' });
+              setMessage('Signed out on other devices.');
+            } catch {
+              setMessage('Unable to sign out other devices.');
+            }
+          }}
+        >
+          Sign out other devices
+        </Button>
+      </section>
     </main>
   );
 }

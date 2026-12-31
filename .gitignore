@@ -10,6 +10,7 @@ pnpm-lock.yaml
 
 # testing
 /coverage
+/screenshots/
 
 # next.js
 /.next/
@@ -40,6 +41,7 @@ next-env.d.ts
 
 .idea/
 !.env.example
+.impeccable/*
 
 
 # cursor 

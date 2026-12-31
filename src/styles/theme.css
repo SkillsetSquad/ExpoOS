@@ -1,9 +1,9 @@
-@import './themes/whatsapp.css';
+@import './themes/truck.css';
 
 body {
   @apply overscroll-none;
 }
 
 :root {
-  --header-height: calc(var(--spacing, 0.25rem) * 12 + 1px);
+  --header-height: calc(var(--spacing, 0.25rem) * 14);
 }

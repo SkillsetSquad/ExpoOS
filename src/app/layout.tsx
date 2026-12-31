@@ -2,17 +2,18 @@ import QueryProvider from '@/components/layout/query-provider';
 import { Toaster } from '@/components/ui/sonner';
 import ThemeProvider from '@/components/themes/theme-provider';
 import type { Metadata, Viewport } from 'next';
-import { Plus_Jakarta_Sans } from 'next/font/google';
+import { Figtree, Yatra_One } from 'next/font/google';
 import NextTopLoader from 'nextjs-toploader';
 import { NuqsAdapter } from 'nuqs/adapters/next/app';
 import '../styles/globals.css';
 
 const META_THEME_COLORS = {
-  light: '#ffffff',
-  dark: '#09090b'
+  light: '#073f44',
+  dark: '#062a2e'
 };
 
-const jakarta = Plus_Jakarta_Sans({ subsets: ['latin'], variable: '--font-jakarta' });
+const figtree = Figtree({ subsets: ['latin'], variable: '--font-figtree' });
+const yatra = Yatra_One({ subsets: ['latin'], weight: '400', variable: '--font-yatra' });
 
 export const metadata: Metadata = {
   ...(process.env.NEXT_PUBLIC_APP_URL
@@ -31,7 +32,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang='en' className={jakarta.variable} suppressHydrationWarning>
+    <html lang='en' className={`${figtree.variable} ${yatra.variable}`} suppressHydrationWarning>
       <head>
         <script
           dangerouslySetInnerHTML={{
