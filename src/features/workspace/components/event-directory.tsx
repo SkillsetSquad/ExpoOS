@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { PageShell } from '@/components/layout/page-shell';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Select } from '@/components/ui/select';
 import {
   Table,
   TableBody,
@@ -81,18 +81,16 @@ export function EventDirectory({
           value={query}
           onChange={(change) => setQuery(change.target.value)}
         />
-        <NativeSelect
+        <Select
           aria-label='Filter by status'
+          className='w-44'
           value={status}
-          onChange={(change) => setStatus(change.target.value as EventStatus | '')}
-        >
-          <NativeSelectOption value=''>All statuses</NativeSelectOption>
-          {eventStatuses.map((value) => (
-            <NativeSelectOption key={value} value={value}>
-              {statusLabels[value]}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+          onValueChange={(next) => setStatus(next as EventStatus | '')}
+          options={[
+            { value: '', label: 'All statuses' },
+            ...eventStatuses.map((value) => ({ value, label: statusLabels[value] }))
+          ]}
+        />
       </div>
 
       {!rows.length ? (

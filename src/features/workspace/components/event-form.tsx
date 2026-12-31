@@ -5,7 +5,10 @@ import { useRouter } from 'next/navigation';
 import { PageShell } from '@/components/layout/page-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { DatePicker } from '@/components/ui/date-picker';
+import { SearchSelect } from '@/components/ui/search-select';
+import { Select } from '@/components/ui/select';
+import { SuggestInput } from '@/components/ui/suggest-input';
 import { useHydrated } from '@/hooks/use-hydrated';
 import { apiRequest } from '@/lib/api-client';
 import {
@@ -165,12 +168,16 @@ export function EventForm({
     setValues((current) => ({ ...current, [key]: value }));
   }
 
-  /** Props that connect a text input or select to one field. */
+  /** Props that connect a picker to one field. */
+  function pick(key: Exclude<keyof EventValues, 'status'>) {
+    return { value: values[key], onValueChange: (value: string) => set(key, value) };
+  }
+
+  /** Props that connect a text input to one field. */
   function bind(key: Exclude<keyof EventValues, 'status'>) {
     return {
       value: values[key],
-      onChange: (change: ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
-        set(key, change.target.value)
+      onChange: (change: ChangeEvent<HTMLInputElement>) => set(key, change.target.value)
     };
   }
 
@@ -307,44 +314,52 @@ export function EventForm({
                       : undefined
                 }
               >
-                <NativeSelect
-                  className='w-full'
+                <Select
                   value={values.status}
-                  onChange={(change) => changeStatus(change.target.value as EventStatus)}
-                >
-                  {eventStatuses.map((status) => (
-                    <NativeSelectOption
-                      key={status}
-                      value={status}
-                      disabled={!canPublish && isPublishing(status)}
-                    >
-                      {statusLabels[status]}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
+                  onValueChange={(status) => changeStatus(status as EventStatus)}
+                  options={eventStatuses.map((status) => ({
+                    value: status,
+                    label: statusLabels[status],
+                    disabled: !canPublish && isPublishing(status)
+                  }))}
+                />
               </Field>
             </FormSection>
 
             <FormSection title='Schedule'>
               <div className='grid gap-4 sm:grid-cols-2'>
                 <Field label='Start date' error={errors.startDate}>
-                  <Input type='date' {...bind('startDate')} />
+                  <DatePicker
+                    {...pick('startDate')}
+                    rangeStart={values.startDate}
+                    rangeEnd={values.endDate}
+                  />
                 </Field>
                 <Field label='End date' error={errors.endDate}>
-                  <Input type='date' {...bind('endDate')} />
+                  <DatePicker
+                    {...pick('endDate')}
+                    min={values.startDate || undefined}
+                    rangeStart={values.startDate}
+                    rangeEnd={values.endDate}
+                  />
                 </Field>
               </div>
               <Field label='Timezone' error={errors.timezone}>
-                <Input list='event-timezones' {...bind('timezone')} />
+                <SearchSelect
+                  {...pick('timezone')}
+                  searchLabel='Search timezones'
+                  options={timezones.map((zone) => ({
+                    value: zone,
+                    label: zone.replaceAll('_', ' ')
+                  }))}
+                />
               </Field>
-              <Options id='event-timezones' values={timezones} />
             </FormSection>
 
             <FormSection title='Location'>
               <Field label='Country'>
-                <Input list='event-countries' maxLength={100} {...bind('country')} />
+                <SuggestInput {...pick('country')} suggestions={countries} maxLength={100} />
               </Field>
-              <Options id='event-countries' values={countries} />
               <div className='grid gap-4 sm:grid-cols-2'>
                 <Field label='City'>
                   <Input maxLength={120} {...bind('city')} />
@@ -357,11 +372,11 @@ export function EventForm({
 
             <FormSection title='Finance and attendance'>
               <Field label='Currency'>
-                <NativeSelect className='w-full' {...bind('currency')}>
-                  {currencies.map((currency) => (
-                    <NativeSelectOption key={currency}>{currency}</NativeSelectOption>
-                  ))}
-                </NativeSelect>
+                <SearchSelect
+                  {...pick('currency')}
+                  searchLabel='Search currencies'
+                  options={currencies.map((currency) => ({ value: currency, label: currency }))}
+                />
               </Field>
               <Field label='Expected attendance' error={errors.expectedAttendance}>
                 <Input inputMode='numeric' placeholder='0' {...bind('expectedAttendance')} />
@@ -377,14 +392,13 @@ export function EventForm({
             {canAssign && (
               <div className={panelClass}>
                 <Field label='Event manager'>
-                  <NativeSelect className='w-full' {...bind('managerId')}>
-                    <NativeSelectOption value=''>Unassigned</NativeSelectOption>
-                    {managers.map((manager) => (
-                      <NativeSelectOption key={manager.id} value={manager.id}>
-                        {manager.name}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
+                  <Select
+                    {...pick('managerId')}
+                    options={[
+                      { value: '', label: 'Unassigned' },
+                      ...managers.map((manager) => ({ value: manager.id, label: manager.name }))
+                    ]}
+                  />
                 </Field>
               </div>
             )}
@@ -397,17 +411,5 @@ export function EventForm({
         <EventPreview {...values} images={images} />
       </div>
     </PageShell>
-  );
-}
-
-function Options({ id, values }: { id: string; values: string[] }) {
-  return (
-    <datalist id={id} aria-label='Suggestions'>
-      {values.map((value) => (
-        <option key={value} value={value}>
-          {value}
-        </option>
-      ))}
-    </datalist>
   );
 }

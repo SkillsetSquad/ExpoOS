@@ -235,6 +235,13 @@ Two painted patterns: the **zigzag stripe** (yellow teeth 18px by 7px on pink) a
 - Focus shifts the border to the ring colour with a 3px ring. Invalid uses destructive border and ring.
 - The desk search is the exception: 2px teal border, 48px tall, 1rem text.
 
+### Pickers
+No native select, date or datalist controls. A closed picker looks like an input.
+- **Select** (`ui/select`): short fixed lists. The chosen row is semibold with a teal check.
+- **Search select** (`ui/search-select`): long closed lists such as timezones and currencies, with a search field at the top of the list.
+- **Suggest input** (`ui/suggest-input`): free text with suggestions, such as country.
+- **Date picker** (`ui/date-picker`): weeks start on Monday. Today is yellow with ink, the chosen day uses the selected colours, the days between start and end are shaded Mist-teal, and days outside the bounds are struck through.
+
 ### Cards / Containers
 - Paper, 1px Hairline border, 14px radius, no shadow. Lists divide rows with hairlines; panel headers are separated by a border.
 

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Select } from '@/components/ui/select';
 import { permissionLabels, type EventPermission, type Grant, type WorkspaceRole } from '../model';
 import { Field } from './forms';
 
@@ -43,15 +43,15 @@ export function AccessFields({
     <div className='space-y-3'>
       {mayGrantAdmin && (
         <Field label='Role'>
-          <NativeSelect
+          <Select
             name='role'
-            className='w-full'
             value={role}
-            onChange={(e) => setRole(e.target.value as WorkspaceRole)}
-          >
-            <NativeSelectOption value='STAFF'>Staff</NativeSelectOption>
-            <NativeSelectOption value='ADMIN'>Admin</NativeSelectOption>
-          </NativeSelect>
+            onValueChange={(next) => setRole(next as WorkspaceRole)}
+            options={[
+              { value: 'STAFF', label: 'Staff' },
+              { value: 'ADMIN', label: 'Admin' }
+            ]}
+          />
         </Field>
       )}
       {role === 'STAFF' && (

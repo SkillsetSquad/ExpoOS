@@ -3,7 +3,7 @@
 import type { FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { SearchSelect } from '@/components/ui/search-select';
 import { panelClass } from './form-styles';
 import { Field, FormMessage, useWorkspaceAction } from './forms';
 
@@ -39,20 +39,20 @@ export function OrganizationForm({
         </Field>
         <div className='grid gap-4 sm:grid-cols-2'>
           <Field label='Default currency'>
-            <NativeSelect name='currency' defaultValue={currency} className='w-full'>
-              {currencies.map((item) => (
-                <NativeSelectOption key={item}>{item}</NativeSelectOption>
-              ))}
-            </NativeSelect>
+            <SearchSelect
+              name='currency'
+              defaultValue={currency}
+              searchLabel='Search currencies'
+              options={currencies.map((item) => ({ value: item, label: item }))}
+            />
           </Field>
           <Field label='Default timezone'>
-            <NativeSelect name='timezone' defaultValue={timezone} className='w-full'>
-              {timezones.map((item) => (
-                <NativeSelectOption key={item} value={item}>
-                  {item.replaceAll('_', ' ')}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+            <SearchSelect
+              name='timezone'
+              defaultValue={timezone}
+              searchLabel='Search timezones'
+              options={timezones.map((item) => ({ value: item, label: item.replaceAll('_', ' ') }))}
+            />
           </Field>
         </div>
         <Button type='submit'>Save settings</Button>

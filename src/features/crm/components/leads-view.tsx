@@ -5,7 +5,7 @@ import { Icons } from '@/components/icons';
 import { PageHeader } from '@/components/layout/page-header';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Select } from '@/components/ui/select';
 import {
   Sheet,
   SheetContent,
@@ -197,28 +197,23 @@ export function LeadsView() {
                 </SheetDescription>
               </SheetHeader>
               <div className='space-y-5 px-4'>
-                <label className='block space-y-1.5'>
-                  <span className='text-sm font-semibold'>Stage</span>
-                  <NativeSelect
-                    className='w-full'
+                <div className='space-y-1.5'>
+                  <label htmlFor='lead-stage' className='block text-sm font-semibold'>
+                    Stage
+                  </label>
+                  <Select
+                    id='lead-stage'
                     value={current.stage}
-                    onChange={(event) =>
+                    onValueChange={(next) =>
                       setLeads((all) =>
                         all.map((item) =>
-                          item.id === current.id
-                            ? { ...item, stage: event.target.value as StageId }
-                            : item
+                          item.id === current.id ? { ...item, stage: next as StageId } : item
                         )
                       )
                     }
-                  >
-                    {stages.map((item) => (
-                      <NativeSelectOption key={item.id} value={item.id}>
-                        {item.label}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                </label>
+                    options={stages.map((item) => ({ value: item.id, label: item.label }))}
+                  />
+                </div>
                 <dl className='grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm'>
                   <dt className='text-muted-foreground'>Interest</dt>
                   <dd>{current.interest}</dd>

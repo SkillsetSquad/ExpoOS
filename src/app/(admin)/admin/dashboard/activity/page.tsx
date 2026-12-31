@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { PageShell } from '@/components/layout/page-shell';
 import { Button } from '@/components/ui/button';
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Select } from '@/components/ui/select';
 import { requireWorkspaceManager } from '@/features/workspace/access';
 import { describeDetails } from '@/features/workspace/audit-details';
 import { panelClass } from '@/features/workspace/components/form-styles';
@@ -44,28 +44,36 @@ export default async function ActivityPage({
   return (
     <PageShell title='Activity' description={'Times shown in ' + timezone.replaceAll('_', ' ')}>
       <form className='flex flex-wrap items-end gap-3' action={activityPath}>
-        <label className='space-y-1 text-sm'>
-          <span>Action</span>
-          <NativeSelect name='action' className='w-full' defaultValue={action ?? ''}>
-            <NativeSelectOption value=''>All actions</NativeSelectOption>
-            {Object.entries(auditLabels).map(([value, label]) => (
-              <NativeSelectOption key={value} value={value}>
-                {label}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </label>
-        <label className='space-y-1 text-sm'>
-          <span>Event</span>
-          <NativeSelect name='event' className='w-full' defaultValue={eventId ?? ''}>
-            <NativeSelectOption value=''>All events</NativeSelectOption>
-            {access.events.map((event) => (
-              <NativeSelectOption key={event.id} value={event.id}>
-                {event.name}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </label>
+        <div className='space-y-1 text-sm'>
+          <label htmlFor='activity-action' className='block'>
+            Action
+          </label>
+          <Select
+            id='activity-action'
+            name='action'
+            className='min-w-52'
+            defaultValue={action ?? ''}
+            options={[
+              { value: '', label: 'All actions' },
+              ...Object.entries(auditLabels).map(([value, label]) => ({ value, label }))
+            ]}
+          />
+        </div>
+        <div className='space-y-1 text-sm'>
+          <label htmlFor='activity-event' className='block'>
+            Event
+          </label>
+          <Select
+            id='activity-event'
+            name='event'
+            className='min-w-52'
+            defaultValue={eventId ?? ''}
+            options={[
+              { value: '', label: 'All events' },
+              ...access.events.map((event) => ({ value: event.id, label: event.name }))
+            ]}
+          />
+        </div>
         <Button type='submit' variant='outline'>
           Apply filters
         </Button>
