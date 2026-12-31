@@ -1,10 +1,16 @@
-import type { Metadata } from 'next';
-import { LeadsView } from '@/features/crm/components/leads-view';
-import { requireAccount } from '@/server/admin-session';
+import { redirectToEventArea } from '@/features/workspace/access';
+import { stageIds } from '@/features/crm/data/sample';
 
-export const metadata: Metadata = { title: 'Leads' };
-
-export default async function Leads() {
-  await requireAccount();
-  return <LeadsView />;
+export default async function LeadsPage({
+  searchParams
+}: {
+  searchParams: Promise<{ stage?: string | string[] }>;
+}) {
+  const { stage } = await searchParams;
+  const validStage = stageIds.find((candidate) => candidate === stage);
+  await redirectToEventArea(
+    'leads',
+    validStage ? new URLSearchParams({ stage: validStage }) : undefined
+  );
+  return null;
 }

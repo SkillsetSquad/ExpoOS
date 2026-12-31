@@ -1,0 +1,1 @@
+ALTER TYPE "InviteDelivery" ADD VALUE 'BROWSER';

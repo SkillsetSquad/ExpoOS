@@ -1,31 +1,34 @@
 'use client';
-import { useState, useSyncExternalStore } from 'react';
+import { useState } from 'react';
 import { syncSubmittedFields } from '../submitted-fields';
 import { useSearchParams } from 'next/navigation';
 import { useAppForm } from '@/lib/form';
 import { apiRequest } from '@/lib/api-client';
 import { Button } from '@/components/ui/button';
+import { useHydrated } from '@/hooks/use-hydrated';
+import { workspaceHome } from '@/features/workspace/model';
 
-const subscribe = () => () => {};
-
-export function LoginForm({ signup = false }: { signup?: boolean }) {
+export function LoginForm({ invitedEmail }: { invitedEmail?: string }) {
+  const signup = Boolean(invitedEmail);
   // A controlled input can lose pre-hydration edits when a sibling changes.
-  const ready = useSyncExternalStore(
-    subscribe,
-    () => true,
-    () => false
-  );
-  const signIn = '/sign-in';
-  const reset = useSearchParams().get('reset');
+  const ready = useHydrated();
+  const params = useSearchParams();
+  const returningToInvite = signup || params.get('invite') === '1';
+  const signIn = returningToInvite ? '/sign-in?invite=1' : '/sign-in';
+  const reset = params.get('reset');
   const [mode, setMode] = useState(reset ? 'reset' : signup ? 'signup' : 'signin');
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState(
+    !reset && params.get('passwordUpdated') === '1'
+      ? 'Password updated. Sign in with your new password.'
+      : ''
+  );
   const second = mode === 'totp' || mode === 'backup';
   const form = useAppForm({
-    defaultValues: { name: '', email: '', password: '', code: '' },
+    defaultValues: { name: '', email: invitedEmail ?? '', password: '', code: '' },
     onSubmit: async ({ value }) => {
       setMessage('');
       const { name, email, password, code } = value;
-      const credentials = { email: email.trim(), password };
+      const credentials = { email: invitedEmail ?? email.trim(), password };
       const [path, body] =
         mode === 'forgot'
           ? ['/auth/request-password-reset', { email }]
@@ -74,7 +77,7 @@ export function LoginForm({ signup = false }: { signup?: boolean }) {
           return;
         }
         if (mode === 'reset') {
-          window.location.replace(signIn);
+          window.location.replace(signIn + (returningToInvite ? '&' : '?') + 'passwordUpdated=1');
           return;
         }
         if (data.twoFactorRedirect) {
@@ -86,7 +89,7 @@ export function LoginForm({ signup = false }: { signup?: boolean }) {
           setMessage('Check your inbox to confirm your email before signing in.');
           return;
         }
-        window.location.assign('/admin/dashboard/overview');
+        window.location.assign(returningToInvite ? '/invite' : workspaceHome);
       } catch {
         setMessage('Connection failed. Please try again.');
       }
@@ -112,7 +115,15 @@ export function LoginForm({ signup = false }: { signup?: boolean }) {
         )}
         {!second && !reset && (
           <form.AppField name='email'>
-            {(f) => <f.TextField label='Email' type='email' required autoComplete='email' />}
+            {(f) => (
+              <f.TextField
+                label='Email'
+                type='email'
+                required
+                autoComplete='email'
+                readOnly={signup}
+              />
+            )}
           </form.AppField>
         )}
         {!second && mode !== 'forgot' && (
@@ -169,12 +180,11 @@ export function LoginForm({ signup = false }: { signup?: boolean }) {
             </Button>
           ) : (
             <>
-              <a
-                className='text-primary underline-offset-4 hover:underline'
-                href={signup || reset || mode === 'forgot' ? signIn : '/sign-up'}
-              >
-                {signup || reset || mode === 'forgot' ? 'Back to sign in' : 'Create an account'}
-              </a>
+              {(signup || reset || mode === 'forgot') && (
+                <a className='text-primary underline-offset-4 hover:underline' href={signIn}>
+                  Back to sign in
+                </a>
+              )}
               {mode === 'signin' && (
                 <Button
                   type='button'

@@ -20,6 +20,7 @@ model User {
   accounts         Account[]
   sessions         Session[]
   twoFactors       TwoFactor[]
+  memberships      Membership[]
 }
 
 model Session {
@@ -88,3 +89,125 @@ model RateLimit {
   lastRequest BigInt
 }
 
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  STAFF
+}
+
+enum EventPermission {
+  SALES
+  CHECK_IN
+}
+
+enum InviteDelivery {
+  SENDING
+  SENT
+  UNCONFIRMED
+  BROWSER
+}
+
+model Organization {
+  id          Int          @id @default(1)
+  name        String
+  currency    String
+  timezone    String
+  members     Membership[]
+  events      Event[]
+  invitations Invitation[]
+  audit       AuditEntry[]
+}
+
+model Event {
+  id             String        @id @default(cuid())
+  organizationId Int
+  organization   Organization  @relation(fields: [organizationId], references: [id])
+  name           String
+  startDate      DateTime?     @db.Date
+  endDate        DateTime?     @db.Date
+  currency       String
+  timezone       String
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  staff          EventGrant[]
+  inviteGrants   InviteGrant[]
+
+  @@index([organizationId, createdAt, id])
+}
+
+model Membership {
+  id             String        @id @default(cuid())
+  organizationId Int
+  organization   Organization  @relation(fields: [organizationId], references: [id])
+  userId         String
+  user           User          @relation(fields: [userId], references: [id])
+  role           WorkspaceRole
+  revision       Int           @default(0)
+  removedAt      DateTime? @db.Timestamptz(3)
+  grants         EventGrant[]
+
+  @@unique([organizationId, userId])
+  @@index([organizationId, removedAt])
+}
+
+model EventGrant {
+  membershipId String
+  membership   Membership      @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  eventId      String
+  event        Event           @relation(fields: [eventId], references: [id])
+  permission   EventPermission
+
+  @@id([membershipId, eventId, permission])
+  @@index([eventId])
+}
+
+model Invitation {
+  id             String         @id @default(cuid())
+  organizationId Int
+  organization   Organization   @relation(fields: [organizationId], references: [id])
+  email          String
+  role           WorkspaceRole
+  tokenDigest    String         @unique
+  expiresAt      DateTime @db.Timestamptz(3)
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+  delivery       InviteDelivery @default(SENDING)
+  attemptedAt    DateTime       @default(now()) @db.Timestamptz(3)
+  invitedById    String?
+  lastIssuedById String?
+  acceptedAt     DateTime? @db.Timestamptz(3)
+  acceptedById   String?
+  revokedAt      DateTime? @db.Timestamptz(3)
+  grants         InviteGrant[]
+
+  @@index([organizationId, createdAt])
+}
+
+model InviteGrant {
+  invitationId String
+  invitation   Invitation      @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+  eventId      String
+  event        Event           @relation(fields: [eventId], references: [id])
+  permission   EventPermission
+
+  @@id([invitationId, eventId, permission])
+  @@index([eventId])
+}
+
+model AuditEntry {
+  id               String       @id @default(cuid())
+  organizationId   Int
+  organization     Organization @relation(fields: [organizationId], references: [id])
+  createdAt        DateTime     @default(now()) @db.Timestamptz(3)
+  action           String
+  actorId          String?
+  actorName        String
+  targetId         String?
+  targetLabel      String?
+  eventId          String?
+  details          Json?
+  affectedEventIds String[] @default([])
+
+  @@index([organizationId, createdAt, id])
+  @@index([organizationId, action, createdAt, id])
+  @@index([organizationId, eventId, createdAt, id])
+  @@index([affectedEventIds], type: Gin)
+}

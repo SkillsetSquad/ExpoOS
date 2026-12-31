@@ -10,12 +10,12 @@ import { formatRupees, formatRupeesShort, stages, type Lead, type StageId } from
 export function PipelineRoad({
   leads,
   selected,
-  onSelect
-}: {
-  leads: Lead[];
-  selected?: StageId | null;
-  onSelect?: (stage: StageId | null) => void;
-}) {
+  onSelect,
+  leadsPath
+}: { leads: Lead[]; selected?: StageId | null } & (
+  | { onSelect: (stage: StageId | null) => void; leadsPath?: never }
+  | { leadsPath: string; onSelect?: never }
+)) {
   return (
     <nav aria-label='Pipeline stages' className='bg-card overflow-hidden rounded-xl border'>
       <ul className='grid grid-cols-5'>
@@ -57,7 +57,7 @@ export function PipelineRoad({
                   {content}
                 </button>
               ) : (
-                <Link className={className} href={`/admin/dashboard/leads?stage=${stage.id}`}>
+                <Link className={className} href={`${leadsPath}?stage=${stage.id}`}>
                   {content}
                 </Link>
               )}

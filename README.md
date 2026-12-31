@@ -16,9 +16,11 @@ We’re building ExpoOS in the open because the next team facing that same decis
 
 ExpoOS is in early development. Here’s what works today.
 
-- Email and password signup and sign-in, optional email verification, and password recovery for verified accounts
+- First-owner signup in the browser, invitation-only signup for teammates, email and password sign-in, and password recovery
 - Two-factor authentication with an authenticator app and recovery codes
 - Account security settings, including the ability to sign out on other devices
+- One organization per installation with multiple events, currency and timezone defaults, and an activity log
+- Team invitations and event-specific permissions for Sales and Check-in staff
 - A protected dashboard with a collapsible sidebar, command search, and light, dark, and system themes
 
 ## Where we’re headed
@@ -40,7 +42,7 @@ You’ll need Node.js 22, Bun, and a dedicated PostgreSQL database.
    cp .env.example .env
    ```
 
-2. Set `DATABASE_URL` in `.env` to your PostgreSQL connection string. Generate a private secret and paste the output into `BETTER_AUTH_SECRET`.
+2. Set `DATABASE_URL` in `.env` to your PostgreSQL connection string. Generate a private secret and put it in `BETTER_AUTH_SECRET`.
 
    ```sh
    openssl rand -hex 32
@@ -53,13 +55,24 @@ You’ll need Node.js 22, Bun, and a dedicated PostgreSQL database.
    bun run dev
    ```
 
-4. [Create an account](http://localhost:3521/sign-up), then open the [dashboard](http://localhost:3521/admin/dashboard/overview) or [account security settings](http://localhost:3521/admin/dashboard/account).
+4. Open [ExpoOS](http://localhost:3521). On a new installation, enter your name, email, password, and organization name in **Create your account**. The first person to submit the form becomes the owner and goes straight to the dashboard.
+5. Use **Events** to add an event, **Team** to invite teammates, and **Activity** to review changes. Once an owner exists, new accounts require an invitation. You can change the default currency and timezone on **Organization**.
+
+### Upgrading an existing installation
+
+Apply the database migrations with `bun run db:deploy` and regenerate the Prisma client with `bun run db:generate` before building. Restart the app with the new release. Existing organizations and owner accounts keep their access.
+
+Team members keep their accounts and credentials. Invite their existing email addresses from **Team**. Owners and admins can access all events. Only the owner manages Admin access. Removing or demoting an admin revokes the pending invitations they sent. Staff can have Sales, Check-in, or both for each assigned event. Organization currency and timezone changes apply to new events.
 
 ### Email and production settings
 
-Set `ZEPTOMAIL_TOKEN` and `ZEPTOMAIL_FROM_ADDRESS` for verification and password recovery emails. Confirm delivery works before setting `AUTH_REQUIRE_EMAIL_VERIFICATION=true`. Password reset links go to verified addresses only.
+The first owner can sign up without email delivery or verification. Set `ZEPTOMAIL_TOKEN` and `ZEPTOMAIL_FROM_ADDRESS` for team invitations, email verification, and password recovery. When verification is enabled, password reset links go to the owner, verified accounts, and accounts with a pending invitation. Completing a reset verifies the address.
 
-For production, set `BETTER_AUTH_URL` to the exact HTTPS origin of your deployment. Configure your reverse proxy to supply a trusted `X-Real-IP` header.
+Set `AUTH_DISABLE_EMAIL_VERIFICATION=true` and restart ExpoOS to temporarily let invitees accept without a separate verification step. Invitation links still apply to the invited address. Set the switch back to `false` to restore verification.
+
+For production, set `BETTER_AUTH_URL` to the exact HTTPS origin of your deployment. Sign-in rate limits count requests by the `X-Real-IP` header, so your reverse proxy must overwrite that header with the client address, and the app port must not be reachable except through the proxy. Otherwise a client can send its own value and avoid the limits.
+
+Each address can receive at most five invitation emails an hour from **Team**.
 
 ## Help build ExpoOS
 

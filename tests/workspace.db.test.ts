@@ -1,0 +1,760 @@
+// Runs against a real PostgreSQL database and is skipped without TEST_DATABASE_URL.
+import { after, before, describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { text } from 'node:stream/consumers';
+import type { AddressInfo } from 'node:net';
+import { POST as openInvitation } from '@/app/api/invitations/open/route';
+import { POST as postAuth } from '@/app/api/auth/[...all]/route';
+import { appHost, appOrigin } from '@/features/auth/config';
+import { authEndpoint } from '@/features/auth/operations';
+import { activeMembership, auditPage, workspaceEvents } from '@/features/workspace/data';
+import {
+  acceptInvitation,
+  createInvitation,
+  inviteCookieName,
+  manageInvitation,
+  newInvitationLink
+} from '@/features/workspace/invitations';
+import { changeMembership } from '@/features/workspace/members';
+import { organizationId } from '@/features/workspace/model';
+import { saveEvent, updateOrganization } from '@/features/workspace/settings';
+import { withPrisma } from '@/server/db/prisma';
+import type { PrismaClient } from '@prisma/expoos-client';
+
+const url = process.env.TEST_DATABASE_URL;
+const organization = { name: 'Test Expo', currency: 'USD', timezone: 'UTC' };
+const mailbox: { to: string; text: string }[] = [];
+const password = 'a-long-test-password';
+
+function database(name: string, run: (db: PrismaClient) => Promise<void>) {
+  test(name, { timeout: 60_000 }, () =>
+    withPrisma(url!, async (db) => {
+      await db.$transaction(async (tx) => {
+        const [target] = await tx.$queryRaw<{ name: string }[]>`SELECT current_database() AS name`;
+        if (!target?.name.endsWith('_test')) {
+          throw new Error(
+            'These tests may only truncate a database whose actual name ends in _test.'
+          );
+        }
+        await tx.$executeRaw`TRUNCATE "AuditEntry","InviteGrant","Invitation","EventGrant","Membership","Event","Organization","Verification","RateLimit","User" CASCADE`;
+      });
+      mailbox.length = 0;
+      await run(db);
+    })
+  );
+}
+
+const address = (id: string) => id + '@example.test';
+
+function createUser(db: PrismaClient, id: string, emailVerified = true) {
+  return db.user.create({ data: { id, name: id, email: address(id), emailVerified } });
+}
+
+async function createOwner(db: PrismaClient) {
+  await createUser(db, 'owner');
+  await db.organization.create({ data: { id: organizationId, ...organization } });
+  await db.membership.create({ data: { organizationId, userId: 'owner', role: 'OWNER' } });
+}
+
+function emailed(to: string, pattern: RegExp) {
+  const message = mailbox.findLast((item) => item.to === to && pattern.test(item.text));
+  return message?.text.match(pattern)?.[1];
+}
+
+const invitationLink = (id: string) => emailed(address(id), /\/invite#([\w-]{43})/)!;
+
+async function invite(by: string, id: string, role: 'ADMIN' | 'STAFF' = 'STAFF') {
+  await createInvitation(by, { email: address(id), role, grants: [] });
+  return invitationLink(id);
+}
+
+async function join(db: PrismaClient, by: string, id: string, role: 'ADMIN' | 'STAFF') {
+  await createUser(db, id);
+  await acceptInvitation(id, await invite(by, id, role));
+  return (await db.membership.findFirstOrThrow({ where: { userId: id } })).id;
+}
+
+function authPost(path: string, body: object, cookie?: string) {
+  const request = new Request(appOrigin + '/api/auth/' + path, {
+    method: 'POST',
+    headers: {
+      origin: appOrigin,
+      host: appHost,
+      'content-type': 'application/json',
+      ...(cookie ? { cookie } : {})
+    },
+    body: JSON.stringify(body)
+  });
+  return authEndpoint({ params: {}, query: {}, body, request });
+}
+
+function signup(email: string, overrides = {}, origin = appOrigin) {
+  return postAuth(
+    new Request(appOrigin + '/api/auth/first-owner', {
+      method: 'POST',
+      headers: {
+        host: appHost,
+        origin,
+        'content-type': 'application/json',
+        'X-ExpoOS-Request': '1'
+      },
+      body: JSON.stringify({
+        name: 'First owner',
+        email,
+        password,
+        organizationName: organization.name,
+        ...overrides
+      })
+    })
+  );
+}
+
+function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
+  const failures = results.flatMap((result) =>
+    result.status === 'rejected' ? [String(result.reason)] : []
+  );
+  assert.deepEqual(failures, []);
+}
+
+(url ? describe : describe.skip)('workspace against PostgreSQL', () => {
+  const saved = { ...process.env };
+  const mail = createServer(async (request, response) => {
+    const body = JSON.parse(await text(request));
+    mailbox.push({ to: body.to[0].email_address.address, text: body.textbody });
+    response.setHeader('content-type', 'application/json').end('{}');
+  });
+
+  before(async () => {
+    await new Promise<void>((resolve) => mail.listen(0, '127.0.0.1', resolve));
+    process.env.AUTH_DISABLE_EMAIL_VERIFICATION = 'false';
+    process.env.ZEPTOMAIL_TOKEN = 'test';
+    process.env.ZEPTOMAIL_FROM_ADDRESS = 'expoos@example.test';
+    process.env.ZEPTOMAIL_API_URL = 'http://127.0.0.1:' + (mail.address() as AddressInfo).port;
+    process.env.BETTER_AUTH_SECRET ||= 'test-secret-that-is-at-least-32-characters';
+  });
+
+  after(() => {
+    mail.close();
+    process.env = saved;
+  });
+
+  database('one concurrent first-owner signup creates an account and signs it in', async (db) => {
+    assert.equal((await signup(address('outside'), {}, 'https://other.example')).status, 403);
+    assert.equal((await signup(address('invalid'), { password: 'short' })).status, 400);
+    assert.equal(await db.organization.count(), 0);
+
+    const results = await Promise.all([signup(address('first')), signup(address('second'))]);
+    assert.deepEqual(results.map((response) => response.status).toSorted(), [201, 409]);
+    const created = results.find((response) => response.ok)!;
+    const cookie = created.headers.getSetCookie()[0]?.split(';')[0];
+    assert.ok(cookie);
+    assert.deepEqual(await created.json(), { created: true });
+    assert.equal(results.find((response) => !response.ok)?.headers.has('set-cookie'), false);
+
+    const user = await db.user.findFirstOrThrow();
+    assert.equal(user.emailVerified, false);
+    assert.equal((await activeMembership(db, user.id))?.role, 'OWNER');
+    assert.deepEqual(await db.organization.findFirstOrThrow(), {
+      id: organizationId,
+      ...organization
+    });
+    assert.equal(await db.user.count(), 1);
+    assert.equal(await db.account.count(), 1);
+    assert.equal(await db.session.count(), 1);
+    assert.equal(await db.invitation.count(), 0);
+    assert.equal(mailbox.length, 0);
+
+    const session = await authEndpoint({
+      params: {},
+      query: {},
+      body: undefined,
+      request: new Request(appOrigin + '/api/auth/get-session', {
+        headers: { host: appHost, cookie }
+      })
+    });
+    assert.equal((await session.json()).user.id, user.id);
+    assert.equal((await signup(address('late'))).status, 409);
+    await assert.rejects(
+      authPost('sign-up/email', { email: address('late'), name: 'Late visitor', password }),
+      { status: 403 }
+    );
+
+    assert.equal((await authPost('sign-in/email', { email: user.email, password })).status, 200);
+    assert.equal(mailbox.length, 0);
+    await authPost('request-password-reset', { email: user.email });
+    assert.ok(emailed(user.email, /reset=([\w-]+)/));
+  });
+
+  database(
+    'an abandoned setup keeps its locale and its old owner invitation cannot be used',
+    async (db) => {
+      await db.organization.create({
+        data: {
+          id: organizationId,
+          name: 'Abandoned setup',
+          currency: 'INR',
+          timezone: 'Asia/Kolkata'
+        }
+      });
+      const { token, ...link } = newInvitationLink();
+      const oldOwner = await createUser(db, 'previous');
+      await db.invitation.create({
+        data: { organizationId, email: oldOwner.email, role: 'OWNER', ...link }
+      });
+      await assert.rejects(acceptInvitation(oldOwner.id, token), { status: 409 });
+      await assert.rejects(
+        authPost(
+          'sign-up/email',
+          { email: oldOwner.email, name: 'Previous owner', password },
+          inviteCookieName + '=' + token
+        ),
+        { status: 403 }
+      );
+      assert.equal((await signup(oldOwner.email)).status, 409);
+      assert.equal((await db.organization.findFirstOrThrow()).name, 'Abandoned setup');
+      assert.equal(await db.membership.count(), 0);
+
+      assert.equal((await signup(address('replacement'))).status, 201);
+      assert.deepEqual(await db.organization.findFirstOrThrow(), {
+        id: organizationId,
+        name: organization.name,
+        currency: 'INR',
+        timezone: 'Asia/Kolkata'
+      });
+      assert.equal(await db.membership.count(), 1);
+    }
+  );
+
+  database(
+    'temporary email verification bypass covers invitation signup and password reset',
+    async (db) => {
+      await createOwner(db);
+      process.env.AUTH_DISABLE_EMAIL_VERIFICATION = 'true';
+      try {
+        const email = address('new-staff');
+        const token = await invite('owner', 'new-staff');
+        const cookie = inviteCookieName + '=' + token;
+        const response = (await authPost(
+          'sign-up/email',
+          { email, name: 'New staff', password },
+          cookie
+        )) as Response;
+        assert.equal(response.status, 200);
+        assert.ok((await response.json()).token);
+        assert.equal(mailbox.length, 1);
+
+        const staff = await db.user.findUniqueOrThrow({ where: { email } });
+        await assert.rejects(acceptInvitation('owner', token), { status: 403 });
+        await acceptInvitation(staff.id, token);
+        assert.equal((await activeMembership(db, staff.id))?.role, 'STAFF');
+        await assert.rejects(authPost('send-verification-email', { email }), { status: 404 });
+        await assert.rejects(
+          authEndpoint({
+            params: {},
+            query: {},
+            body: undefined,
+            request: new Request(appOrigin + '/api/auth/verify-email', {
+              headers: { host: appHost }
+            })
+          }),
+          { status: 404 }
+        );
+
+        await authPost('request-password-reset', { email });
+        const reset = emailed(email, /reset=([\w-]+)/);
+        assert.ok(reset);
+        const resetResponse = (await authPost('reset-password', {
+          token: reset,
+          newPassword: password
+        })) as Response;
+        assert.equal(resetResponse.status, 200);
+        assert.equal((await db.user.findUniqueOrThrow({ where: { email } })).emailVerified, false);
+      } finally {
+        process.env.AUTH_DISABLE_EMAIL_VERIFICATION = 'false';
+      }
+    }
+  );
+
+  database('invitations sent at the same moment all succeed', async (db) => {
+    await createOwner(db);
+    for (let round = 0; round < 10; round++) {
+      assertAllSucceeded(
+        await Promise.allSettled(
+          [0, 1, 2].map((n) =>
+            createInvitation('owner', {
+              email: address(`r${round}-${n}`),
+              role: 'STAFF',
+              grants: []
+            })
+          )
+        )
+      );
+    }
+    assert.equal(await db.invitation.count(), 30);
+  });
+
+  database(
+    'only the verified account on the invitation can enroll and receive its grants',
+    async (db) => {
+      await createOwner(db);
+      await createUser(db, 'invited', false);
+      await createUser(db, 'other');
+      const event = await saveEvent('owner', { name: 'First', startDate: null, endDate: null });
+      const grant = { eventId: event.id, permission: 'CHECK_IN' };
+      await createInvitation('owner', {
+        email: address('invited'),
+        role: 'STAFF',
+        grants: [grant]
+      });
+      const token = invitationLink('invited');
+
+      for (const userId of ['other', 'invited']) {
+        await assert.rejects(acceptInvitation(userId, token), { status: 403 });
+        const invitation = await db.invitation.findFirstOrThrow({
+          where: { email: address('invited') }
+        });
+        assert.equal(invitation.acceptedAt, null);
+        assert.equal(invitation.acceptedById, null);
+        assert.equal(
+          await db.membership.count({ where: { userId: { in: ['invited', 'other'] } } }),
+          0
+        );
+        assert.equal(await db.eventGrant.count(), 0);
+      }
+
+      await db.user.update({ where: { id: 'invited' }, data: { emailVerified: true } });
+      await acceptInvitation('invited', token);
+      const accepted = await db.invitation.findFirstOrThrow({
+        where: { email: address('invited') }
+      });
+      assert.ok(accepted.acceptedAt);
+      assert.equal(accepted.acceptedById, 'invited');
+      const member = await db.membership.findFirstOrThrow({ where: { userId: 'invited' } });
+      assert.equal(member.role, 'STAFF');
+      assert.deepEqual(await db.eventGrant.findMany({ where: { membershipId: member.id } }), [
+        { ...grant, membershipId: member.id }
+      ]);
+      const entry = await db.auditEntry.findFirstOrThrow({
+        where: { action: 'membership.created', targetId: member.id }
+      });
+      assert.deepEqual(entry.affectedEventIds, [event.id]);
+    }
+  );
+
+  database('opening a rejected link clears the previously opened invitation cookie', async (db) => {
+    await createOwner(db);
+    const pending = await invite('owner', 'pending');
+    const expired = await invite('owner', 'expired');
+    await db.invitation.updateMany({
+      where: { email: address('expired') },
+      data: { expiresAt: new Date(0) }
+    });
+
+    const response = await openInvitation(
+      new Request(appOrigin + '/api/invitations/open', {
+        method: 'POST',
+        headers: {
+          origin: appOrigin,
+          host: appHost,
+          'content-type': 'application/json',
+          'X-ExpoOS-Request': '1',
+          cookie: inviteCookieName + '=' + pending
+        },
+        body: JSON.stringify({ token: expired })
+      })
+    );
+
+    assert.equal(response.status, 409);
+    const cookie = response.headers.get('set-cookie');
+    assert.ok(cookie);
+    assert.ok(cookie.startsWith(inviteCookieName + '=;'));
+    assert.match(cookie, /Max-Age=0/);
+  });
+
+  database(
+    'access audit entries link changed and removed grants to the affected events',
+    async (db) => {
+      await createOwner(db);
+      const [first, second, third] = await Promise.all(
+        ['First', 'Second', 'Third'].map((name) =>
+          saveEvent('owner', { name, startDate: null, endDate: null })
+        )
+      );
+      const membershipId = await join(db, 'owner', 'staff', 'STAFF');
+      const fixedGrant = { eventId: second.id, permission: 'CHECK_IN' };
+      await changeMembership('owner', membershipId, 0, {
+        role: 'STAFF',
+        grants: [{ eventId: first.id, permission: 'SALES' }, fixedGrant]
+      });
+      await changeMembership('owner', membershipId, 1, {
+        role: 'STAFF',
+        grants: [{ eventId: third.id, permission: 'SALES' }, fixedGrant]
+      });
+
+      for (const eventId of [first.id, third.id]) {
+        const entries = await db.auditEntry.findMany({
+          where: { action: 'membership.updated', affectedEventIds: { has: eventId } }
+        });
+        assert.ok(
+          entries.some(
+            (entry) =>
+              entry.affectedEventIds.includes(first.id) &&
+              entry.affectedEventIds.includes(third.id) &&
+              !entry.affectedEventIds.includes(second.id)
+          )
+        );
+      }
+      await changeMembership('owner', membershipId, 2);
+      const removal = await db.auditEntry.findFirstOrThrow({
+        where: { action: 'membership.removed', affectedEventIds: { has: second.id } }
+      });
+      assert.deepEqual(removal.affectedEventIds.toSorted(), [second.id, third.id].toSorted());
+    }
+  );
+
+  database('rejects a stale access form after another manager revokes a grant', async (db) => {
+    await createOwner(db);
+    await join(db, 'owner', 'manager', 'ADMIN');
+    const memberId = await join(db, 'owner', 'staff', 'STAFF');
+    const { id: eventId } = await saveEvent('owner', {
+      name: 'First',
+      startDate: null,
+      endDate: null
+    });
+    const sales = { eventId, permission: 'SALES' };
+    const checkIn = { eventId, permission: 'CHECK_IN' };
+    await changeMembership('owner', memberId, 0, { role: 'STAFF', grants: [sales] });
+    await changeMembership('owner', memberId, 1, { role: 'STAFF', grants: [] });
+
+    await assert.rejects(
+      changeMembership('manager', memberId, 1, { role: 'STAFF', grants: [sales, checkIn] }),
+      {
+        status: 409
+      }
+    );
+    assert.equal(await db.eventGrant.count({ where: { membershipId: memberId } }), 0);
+
+    await changeMembership('manager', memberId, 2, { role: 'STAFF', grants: [checkIn] });
+    assert.deepEqual(await db.eventGrant.findMany({ where: { membershipId: memberId } }), [
+      { ...checkIn, membershipId: memberId }
+    ]);
+  });
+
+  database(
+    'admin enrollment, promotion, and removal are recorded against every existing event',
+    async (db) => {
+      await createOwner(db);
+      const first = await saveEvent('owner', { name: 'First', startDate: null, endDate: null });
+      const second = await saveEvent('owner', { name: 'Second', startDate: null, endDate: null });
+      const admin = await join(db, 'owner', 'manager', 'ADMIN');
+      const staff = await join(db, 'owner', 'staff', 'STAFF');
+
+      await changeMembership('owner', staff, 0, { role: 'ADMIN', grants: [] });
+      await changeMembership('owner', admin, 0);
+
+      const actions = ['membership.created', 'membership.updated', 'membership.removed'];
+      for (const { id: eventId } of [first, second]) {
+        for (const action of actions) {
+          const { rows } = await auditPage(db, { eventId, action });
+          assert.equal(rows.length, 1);
+        }
+      }
+    }
+  );
+
+  database(
+    'filtered activity keeps matching entries across tied-timestamp cursor pages',
+    async (db) => {
+      await createOwner(db);
+      const first = await saveEvent('owner', { name: 'First', startDate: null, endDate: null });
+      const second = await saveEvent('owner', { name: 'Second', startDate: null, endDate: null });
+      const at = new Date('2027-01-01T00:00:00Z');
+      const entry = { organizationId: 1, actorName: 'System', createdAt: at };
+      const ids = [1, 2, 3, 4, 5].map((n) => 'testaudit' + String(n).padStart(20, '0'));
+      await db.auditEntry.createMany({
+        data: ids.map((id, index) => ({
+          ...entry,
+          id,
+          action: index === 2 ? 'membership.created' : 'membership.updated',
+          eventId: index === 0 ? first.id : undefined,
+          affectedEventIds: index === 1 ? [second.id] : [first.id]
+        }))
+      });
+      const filters = { eventId: first.id, action: 'membership.updated' };
+      const firstPage = await auditPage(db, filters, 2);
+      assert.deepEqual(
+        firstPage.rows.map((row) => row.id),
+        [ids[4], ids[3]]
+      );
+      assert.equal(firstPage.nextCursor, ids[3]);
+      const nextPage = await auditPage(db, { ...filters, after: firstPage.nextCursor }, 2);
+      assert.deepEqual(
+        nextPage.rows.map((row) => row.id),
+        [ids[0]]
+      );
+      assert.equal(nextPage.nextCursor, undefined);
+      const foreignCursor = await auditPage(db, { ...filters, after: ids[2] }, 2);
+      assert.deepEqual(
+        foreignCursor.rows.map((row) => row.id),
+        [ids[4], ids[3]]
+      );
+    }
+  );
+
+  database(
+    'stale organization and event edits preserve newer timezone and date changes',
+    async (db) => {
+      await createOwner(db);
+      const original = organization;
+      await updateOrganization('owner', { ...original, timezone: 'Asia/Kolkata', original });
+      await assert.rejects(
+        updateOrganization('owner', { ...original, name: 'Renamed', original }),
+        { status: 409 }
+      );
+      const current = await db.organization.findFirstOrThrow();
+      assert.equal(current.timezone, 'Asia/Kolkata');
+      assert.equal(current.name, original.name);
+
+      const originalEvent = { name: 'Current event', startDate: null, endDate: null };
+      const { id } = await saveEvent('owner', originalEvent);
+      await saveEvent(
+        'owner',
+        {
+          ...originalEvent,
+          original: originalEvent,
+          startDate: '2027-02-05',
+          endDate: '2027-02-06'
+        },
+        id
+      );
+      await assert.rejects(
+        saveEvent('owner', { ...originalEvent, original: originalEvent, name: 'Stale rename' }, id),
+        { status: 409 }
+      );
+      const fresh = await db.event.findUniqueOrThrow({ where: { id } });
+      assert.equal(fresh.startDate?.toISOString().slice(0, 10), '2027-02-05');
+      assert.equal(fresh.name, originalEvent.name);
+    }
+  );
+
+  database(
+    'a resent invitation is revoked when its current sender loses admin access',
+    async (db) => {
+      await createOwner(db);
+      const manager = await join(db, 'owner', 'manager', 'ADMIN');
+      await createUser(db, 'prospect');
+      const ownerLink = await invite('owner', 'prospect');
+      await invite('owner', 'unrelated');
+      const record = await db.invitation.findFirstOrThrow({
+        where: { email: address('prospect') }
+      });
+      await db.invitation.update({ where: { id: record.id }, data: { expiresAt: new Date(0) } });
+      await manageInvitation('manager', record.id, 'resend');
+      const resentLink = invitationLink('prospect');
+      assert.notEqual(ownerLink, resentLink);
+      await changeMembership('owner', manager, 0);
+      await assert.rejects(acceptInvitation('prospect', resentLink), { status: 409 });
+      assert.equal(
+        await db.invitation.count({ where: { email: address('unrelated'), revokedAt: null } }),
+        1
+      );
+    }
+  );
+
+  database(
+    'event-filtered activity includes each stage of the invitation lifecycle',
+    async (db) => {
+      await createOwner(db);
+      await createUser(db, 'prospect');
+      const { id: eventId } = await saveEvent('owner', {
+        name: 'First',
+        startDate: null,
+        endDate: null
+      });
+      const draft = {
+        email: address('prospect'),
+        role: 'STAFF',
+        grants: [{ eventId, permission: 'SALES' }]
+      };
+      await createInvitation('owner', draft);
+      const record = await db.invitation.findFirstOrThrow({ where: { email: draft.email } });
+      await manageInvitation('owner', record.id, 'resend');
+      await manageInvitation('owner', record.id, 'revoke');
+      await createInvitation('owner', draft);
+      await acceptInvitation('prospect', invitationLink('prospect'));
+
+      for (const action of [
+        'invitation.created',
+        'invitation.resent',
+        'invitation.revoked',
+        'invitation.accepted'
+      ]) {
+        const { rows } = await auditPage(db, { action, eventId });
+        assert.equal(rows.length, action === 'invitation.created' ? 2 : 1);
+      }
+    }
+  );
+
+  database('one address receives at most five invitation emails an hour', async (db) => {
+    await createOwner(db);
+    await invite('owner', 'target');
+    const record = await db.invitation.findFirstOrThrow();
+    for (let sent = 1; sent < 5; sent++) await manageInvitation('owner', record.id, 'resend');
+    await assert.rejects(manageInvitation('owner', record.id, 'resend'), { status: 429 });
+    assert.equal(mailbox.length, 5);
+
+    // Revoking and inviting again does not reset the count.
+    await manageInvitation('owner', record.id, 'revoke');
+    await assert.rejects(invite('owner', 'target'), { status: 429 });
+    await invite('owner', 'someone-else');
+
+    await db.rateLimit.updateMany({ data: { lastRequest: 0 } });
+    await invite('owner', 'target');
+    assert.equal(mailbox.length, 7);
+  });
+
+  database('different people can accept at the same moment', async (db) => {
+    await createOwner(db);
+    const people: [string, string][] = [];
+    for (const id of ['a', 'b', 'c', 'd', 'e']) {
+      await createUser(db, id);
+      people.push([id, await invite('owner', id)]);
+    }
+    assertAllSucceeded(
+      await Promise.allSettled(people.map(([id, token]) => acceptInvitation(id, token)))
+    );
+    assert.equal(await db.membership.count({ where: { role: 'STAFF' } }), 5);
+  });
+
+  database('removing or demoting an admin revokes the invitations they sent', async (db) => {
+    await createOwner(db);
+    const removed = await join(db, 'owner', 'removed', 'ADMIN');
+    const demoted = await join(db, 'owner', 'demoted', 'ADMIN');
+    await createUser(db, 'alt');
+    const alt = await invite('removed', 'alt');
+    await invite('demoted', 'second');
+    await invite('owner', 'keep');
+
+    await changeMembership('owner', removed, 0);
+    await changeMembership('owner', demoted, 0, { role: 'STAFF', grants: [] });
+
+    const pending = await db.invitation.findMany({
+      where: { acceptedAt: null, revokedAt: null },
+      select: { email: true }
+    });
+    assert.deepEqual(pending, [{ email: address('keep') }]);
+    await assert.rejects(acceptInvitation('alt', alt), { status: 409 });
+  });
+
+  database('an invited account that never verified its email can recover and join', async (db) => {
+    await createOwner(db);
+    await createUser(db, 'forgetful', false);
+    const token = await invite('owner', 'forgetful');
+
+    await authPost('request-password-reset', { email: address('forgetful') });
+    const reset = emailed(address('forgetful'), /reset=([\w-]+)/);
+    assert.ok(reset, 'no password reset email was sent');
+    const response = (await authPost('reset-password', {
+      newPassword: password,
+      token: reset
+    })) as Response;
+    assert.equal(response.status, 200);
+
+    await acceptInvitation('forgetful', token);
+    assert.ok(await activeMembership(db, 'forgetful'));
+  });
+
+  database('a committed reset still succeeds if email verification must be retried', async (db) => {
+    await createOwner(db);
+    await createUser(db, 'retry-verify', false);
+    await invite('owner', 'retry-verify');
+    await authPost('request-password-reset', { email: address('retry-verify') });
+    const token = emailed(address('retry-verify'), /reset=([\w-]+)/);
+    assert.ok(token);
+
+    await db.$executeRaw`
+      CREATE FUNCTION expoos_test_fail_verify() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW."emailVerified" AND NEW.id = 'retry-verify' THEN
+          RAISE EXCEPTION 'verification temporarily unavailable';
+        END IF;
+        RETURN NEW;
+      END;
+      $$
+    `;
+    try {
+      await db.$executeRaw`
+        CREATE TRIGGER expoos_test_fail_verify BEFORE UPDATE ON "User"
+        FOR EACH ROW EXECUTE FUNCTION expoos_test_fail_verify()
+      `;
+      const response = (await authPost('reset-password', {
+        token,
+        newPassword: password
+      })) as Response;
+      assert.equal(response.status, 200);
+      const user = await db.user.findUniqueOrThrow({ where: { id: 'retry-verify' } });
+      assert.equal(user.emailVerified, false);
+      const account = await db.account.findFirstOrThrow({
+        where: { userId: user.id, providerId: 'credential' }
+      });
+      assert.ok(account.password);
+    } finally {
+      await db.$executeRaw`DROP TRIGGER IF EXISTS expoos_test_fail_verify ON "User"`;
+      await db.$executeRaw`DROP FUNCTION expoos_test_fail_verify()`;
+    }
+  });
+
+  database('an unverified address without an invitation gets no reset email', async (db) => {
+    await createOwner(db);
+    await createUser(db, 'stranger', false);
+    await authPost('request-password-reset', { email: address('stranger') });
+    assert.equal(mailbox.length, 0);
+  });
+
+  database('account creation is limited to the invited address', async (db) => {
+    await createOwner(db);
+    const token = await invite('owner', 'newcomer');
+    const cookie = inviteCookieName + '=' + token;
+    const signUp = (email: string) =>
+      authPost('sign-up/email', { email, name: 'New', password }, cookie);
+
+    await assert.rejects(signUp(address('someone-else')), { status: 403 });
+    assert.equal(((await signUp(address('newcomer'))) as Response).status, 200);
+    assert.equal(await db.user.count(), 2);
+  });
+
+  database('staff see only assigned events and cannot manage the workspace', async (db) => {
+    await createOwner(db);
+    const first = await saveEvent('owner', { name: 'First', startDate: null, endDate: null });
+    await saveEvent('owner', { name: 'Second', startDate: null, endDate: null });
+    const staff = await join(db, 'owner', 'staff', 'STAFF');
+    await changeMembership('owner', staff, 0, {
+      role: 'STAFF',
+      grants: [{ eventId: first.id, permission: 'CHECK_IN' }]
+    });
+
+    const events = await workspaceEvents((await activeMembership(db, 'staff'))!);
+    assert.deepEqual(events, [{ id: first.id, name: 'First', areas: ['check-in'] }]);
+    await assert.rejects(invite('staff', 'friend'), { status: 403 });
+    await assert.rejects(saveEvent('staff', { name: 'Third', startDate: null, endDate: null }), {
+      status: 403
+    });
+  });
+
+  database('revoked and expired invitations cannot be accepted', async (db) => {
+    await createOwner(db);
+    await createUser(db, 'late');
+    const revoked = await invite('owner', 'late');
+    const first = await db.invitation.findFirstOrThrow();
+    await manageInvitation('owner', first.id, 'revoke');
+    await assert.rejects(acceptInvitation('late', revoked), { status: 409 });
+
+    const expired = await invite('owner', 'late');
+    await db.invitation.updateMany({
+      where: { revokedAt: null },
+      data: { expiresAt: new Date(0) }
+    });
+    await assert.rejects(acceptInvitation('late', expired), { status: 409 });
+  });
+});

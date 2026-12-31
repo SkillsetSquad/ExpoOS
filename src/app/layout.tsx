@@ -1,7 +1,7 @@
-import QueryProvider from '@/components/layout/query-provider';
 import { Toaster } from '@/components/ui/sonner';
 import ThemeProvider from '@/components/themes/theme-provider';
 import type { Metadata, Viewport } from 'next';
+import Script from 'next/script';
 import { Figtree, Yatra_One } from 'next/font/google';
 import NextTopLoader from 'nextjs-toploader';
 import { NuqsAdapter } from 'nuqs/adapters/next/app';
@@ -34,7 +34,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang='en' className={`${figtree.variable} ${yatra.variable}`} suppressHydrationWarning>
       <head>
-        <script
+        <Script
+          id='expoos-theme-color'
+          strategy='beforeInteractive'
           dangerouslySetInnerHTML={{
             __html: `
               try {
@@ -57,10 +59,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             disableTransitionOnChange
             enableColorScheme
           >
-            <QueryProvider>
-              <Toaster />
-              {children}
-            </QueryProvider>
+            <Toaster />
+            {children}
           </ThemeProvider>
         </NuqsAdapter>
       </body>

@@ -6,25 +6,30 @@ import { PageHeader } from '@/components/layout/page-header';
 import { useAppForm } from '@/lib/form';
 import { apiClient } from '@/lib/api-client';
 import { Button } from '@/components/ui/button';
-import { useQuery } from '@tanstack/react-query';
+import { useHydrated } from '@/hooks/use-hydrated';
+import { useRouter } from 'next/navigation';
 
-export default function ProfileViewPage() {
+export default function ProfileViewPage({
+  email,
+  emailVerified,
+  twoFactorEnabled,
+  showEmailVerification
+}: {
+  email: string;
+  emailVerified: boolean;
+  twoFactorEnabled: boolean;
+  showEmailVerification: boolean;
+}) {
   const profile = useAccount();
-  const { data, refetch } = useQuery({
-    queryKey: ['my-account'],
-    queryFn: () =>
-      apiClient<{ user: { twoFactorEnabled: boolean; emailVerified: boolean; email: string } }>(
-        '/auth/get-session'
-      )
-  });
+  const router = useRouter();
+  const hydrated = useHydrated();
   const [setup, setSetup] = useState<{ key: string; codes: string[] }>();
   const [message, setMessage] = useState('');
-  const enabled = data?.user.twoFactorEnabled;
   const form = useAppForm({
     defaultValues: { password: '', code: '' },
     onSubmit: async ({ value }) => {
       try {
-        const action = setup ? 'verify-totp' : enabled ? 'disable' : 'enable';
+        const action = setup ? 'verify-totp' : twoFactorEnabled ? 'disable' : 'enable';
         const result = await apiClient<{ totpURI: string; backupCodes: string[] }>(
           '/auth/two-factor/' + action,
           {
@@ -38,9 +43,11 @@ export default function ProfileViewPage() {
           setMessage('');
         } else {
           setSetup(undefined);
-          await refetch();
+          router.refresh();
           setMessage(
-            enabled ? 'Two-factor authentication disabled.' : 'Two-factor authentication enabled.'
+            twoFactorEnabled
+              ? 'Two-factor authentication disabled.'
+              : 'Two-factor authentication enabled.'
           );
         }
       } catch {
@@ -66,7 +73,7 @@ export default function ProfileViewPage() {
           {message}
         </p>
       )}
-      {data && !data.user.emailVerified && (
+      {showEmailVerification && !emailVerified && (
         <section className='space-y-3 rounded-xl border p-5'>
           <h2 className='font-bold'>Password recovery</h2>
           <p className='text-muted-foreground text-sm'>
@@ -75,12 +82,13 @@ export default function ProfileViewPage() {
           </p>
           <Button
             variant='outline'
+            disabled={!hydrated}
             onClick={async () => {
               try {
                 await apiClient('/auth/send-verification-email', {
                   method: 'POST',
                   body: JSON.stringify({
-                    email: data.user.email,
+                    email,
                     callbackURL: '/admin/dashboard/account'
                   })
                 });
@@ -96,6 +104,7 @@ export default function ProfileViewPage() {
       )}
       <form
         className='space-y-4 rounded-xl border p-5'
+        method='post'
         onSubmit={(e) => {
           e.preventDefault();
           void form.handleSubmit();
@@ -125,10 +134,10 @@ export default function ProfileViewPage() {
           </form.AppField>
         )}
         <form.AppForm>
-          <form.SubmitButton disabled={!data}>
+          <form.SubmitButton disabled={!hydrated}>
             {setup
               ? 'Confirm code'
-              : enabled
+              : twoFactorEnabled
                 ? 'Disable two-factor authentication'
                 : 'Set up authenticator'}
           </form.SubmitButton>

@@ -2,9 +2,17 @@ import 'server-only';
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/expoos-client';
+import { Prisma, PrismaClient } from '@prisma/expoos-client';
 
-const database = globalThis as typeof globalThis & { expoosPrisma?: PrismaClient };
+const database = globalThis as typeof globalThis & {
+  expoosPrisma?: { client: PrismaClient; schema: string };
+};
+
+// Each server bundle has its own copy of the generated client, so its classes cannot be compared.
+// The field lists match across copies and differ once hot reload brings in a regenerated client.
+const schema = JSON.stringify(
+  Object.entries(Prisma).filter(([name]) => name.endsWith('ScalarFieldEnum'))
+);
 
 const scopedPrisma = new AsyncLocalStorage<PrismaClient>();
 
@@ -27,11 +35,13 @@ export async function withPrisma<T>(
 export function getPrisma(): PrismaClient {
   const scoped = scopedPrisma.getStore();
   if (scoped) return scoped;
-  if (database.expoosPrisma) return database.expoosPrisma;
+  const cached = database.expoosPrisma;
+  if (cached?.schema === schema) return cached.client;
 
   const connectionString = process.env.DATABASE_URL?.trim();
   if (!connectionString) throw new Error('DATABASE_URL is required for database access.');
 
-  database.expoosPrisma = createPrisma(connectionString);
-  return database.expoosPrisma;
+  const client = createPrisma(connectionString);
+  database.expoosPrisma = { client, schema };
+  return client;
 }

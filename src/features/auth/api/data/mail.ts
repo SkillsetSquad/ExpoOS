@@ -4,7 +4,13 @@ import { sendEmail } from './send-email';
 
 export async function sendAuthMail(
   to: string,
-  { subject, body, button, link }: { subject: string; body: string; button: string; link: string }
+  {
+    subject,
+    body,
+    button,
+    link,
+    key = 'account-email/' + randomUUID()
+  }: { subject: string; body: string; button: string; link: string; key?: string }
 ) {
   const href = link.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
   const failure = await sendEmail({
@@ -12,7 +18,7 @@ export async function sendAuthMail(
     subject,
     html: `<h1>ExpoOS</h1><p>${body}</p><a href="${href}">${button}</a>`,
     text: body + '\n\n' + link,
-    key: 'account-email/' + randomUUID()
+    key
   });
   if (failure) throw new Error('Mail delivery request failed');
 }

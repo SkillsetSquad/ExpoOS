@@ -1,0 +1,63 @@
+// Shared by server and client code. Keep zod and server imports out so pages ship less JavaScript.
+
+export const organizationId = 1;
+export const dashboard = '/admin/dashboard';
+export const workspaceHome = dashboard + '/overview';
+
+export const eventAreas = ['overview', 'leads', 'check-in'] as const;
+export type EventArea = (typeof eventAreas)[number];
+export type WorkspaceRole = 'OWNER' | 'ADMIN' | 'STAFF';
+export type EventPermission = 'SALES' | 'CHECK_IN';
+export type Grant = { eventId: string; permission: EventPermission };
+export type WorkspaceEvent = { id: string; name: string; areas: EventArea[] };
+export type InvitationStatus = 'pending' | 'accepted' | 'expired' | 'revoked';
+export type DeliveryState = 'sent' | 'sending' | 'unconfirmed' | 'browser';
+
+export const roleNames: Record<WorkspaceRole, string> = {
+  OWNER: 'Owner',
+  ADMIN: 'Admin',
+  STAFF: 'Staff'
+};
+export const permissionLabels: Record<EventPermission, string> = {
+  SALES: 'Sales',
+  CHECK_IN: 'Check-in'
+};
+
+export function eventPath(id: string, area?: EventArea) {
+  return dashboard + '/events/' + id + (area ? '/' + area : '');
+}
+
+export function managesWorkspace(role?: WorkspaceRole): boolean {
+  return role === 'OWNER' || role === 'ADMIN';
+}
+
+/** Owners manage admins and staff. Admins manage staff. Nobody manages the owner. */
+export function canManageRole(actor: WorkspaceRole, target: WorkspaceRole): boolean {
+  if (target === 'OWNER') return false;
+  return actor === 'OWNER' || (actor === 'ADMIN' && target === 'STAFF');
+}
+
+export function eventAreasFor(role: WorkspaceRole, grants: EventPermission[]): EventArea[] {
+  if (managesWorkspace(role)) return [...eventAreas];
+  const areas: EventArea[] = [];
+  if (grants.includes('SALES')) areas.push('leads');
+  if (grants.includes('CHECK_IN')) areas.push('check-in');
+  return areas;
+}
+
+export const auditLabels = {
+  'organization.created': 'Organization set up',
+  'organization.updated': 'Organization settings updated',
+  'event.created': 'Event created',
+  'event.updated': 'Event updated',
+  'invitation.created': 'Invitation created',
+  'invitation.resent': 'Invitation resent',
+  'invitation.revoked': 'Invitation revoked',
+  'invitation.accepted': 'Invitation accepted',
+  'membership.created': 'Member added',
+  'membership.updated': 'Role or event access changed',
+  'membership.removed': 'Member removed',
+  'auth.signed_in': 'Signed in',
+  'auth.password_reset': 'Password reset'
+} as const;
+export type AuditAction = keyof typeof auditLabels;

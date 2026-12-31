@@ -1,6 +1,14 @@
 'use client';
-import { navGroups } from '@/config/nav-config';
-import { KBarAnimator, KBarPortal, KBarPositioner, KBarProvider, KBarSearch } from 'kbar';
+import { useWorkspaceNavigation } from '@/features/workspace/components/navigation';
+import {
+  KBarAnimator,
+  KBarPortal,
+  KBarPositioner,
+  KBarProvider,
+  KBarSearch,
+  useRegisterActions,
+  type Action
+} from 'kbar';
 import { Kbd } from '@/components/ui/kbd';
 import { useRouter } from 'next/navigation';
 import { useMemo } from 'react';
@@ -8,7 +16,7 @@ import RenderResults from './render-result';
 import useThemeSwitching from './use-theme-switching';
 export default function KBar({ children }: { children: React.ReactNode }) {
   const router = useRouter();
-  const filteredGroups = navGroups;
+  const { groups: filteredGroups } = useWorkspaceNavigation();
   const actions = useMemo(() => {
     // Define navigateTo inside the useMemo callback to avoid dependency array issues
     const navigateTo = (url: string) => {
@@ -50,12 +58,13 @@ export default function KBar({ children }: { children: React.ReactNode }) {
   }, [router, filteredGroups]);
 
   return (
-    <KBarProvider actions={actions}>
-      <KBarComponent>{children}</KBarComponent>
+    <KBarProvider>
+      <KBarComponent actions={actions}>{children}</KBarComponent>
     </KBarProvider>
   );
 }
-const KBarComponent = ({ children }: { children: React.ReactNode }) => {
+const KBarComponent = ({ children, actions }: { children: React.ReactNode; actions: Action[] }) => {
+  useRegisterActions(actions, [actions]);
   useThemeSwitching();
 
   return (

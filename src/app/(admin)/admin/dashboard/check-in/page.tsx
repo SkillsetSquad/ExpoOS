@@ -1,10 +1,6 @@
-import type { Metadata } from 'next';
-import { CheckInView } from '@/features/crm/components/checkin-view';
-import { requireAccount } from '@/server/admin-session';
+import { redirectToEventArea } from '@/features/workspace/access';
 
-export const metadata: Metadata = { title: 'Check-in' };
-
-export default async function CheckIn() {
-  await requireAccount();
-  return <CheckInView />;
+export default async function CheckInPage() {
+  await redirectToEventArea('check-in');
+  return null;
 }

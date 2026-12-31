@@ -28,7 +28,7 @@ import {
 } from '@/components/ui/sidebar';
 import { BrandMark } from '@/components/brand-mark';
 import { UserAvatarProfile } from '@/components/user-avatar-profile';
-import { navGroups } from '@/config/nav-config';
+import { useWorkspaceNavigation } from '@/features/workspace/components/navigation';
 import { useAccount, signOut } from './providers';
 import { cn } from '@/lib/utils';
 import type { NavGroup, NavItem } from '@/types';
@@ -53,10 +53,9 @@ const railPadding = 'group-data-[collapsible=icon]:px-1';
 export default function AppSidebar() {
   const user = useAccount()?.user;
   const pathname = usePathname();
-  const filteredGroups = navGroups;
+  const { groups: filteredGroups, organizationName, homePath } = useWorkspaceNavigation();
   const activeUrl = getActiveUrl(pathname, filteredGroups);
   const displayName = user?.fullName?.trim() || user?.username;
-  const organizationName = 'ExpoOS';
 
   return (
     <Sidebar collapsible='icon' variant='inset'>
@@ -67,12 +66,7 @@ export default function AppSidebar() {
             <SidebarMenuButton
               size='lg'
               tooltip={organizationName}
-              render={
-                <Link
-                  href='/admin/dashboard/overview'
-                  aria-label={`${organizationName} dashboard`}
-                />
-              }
+              render={<Link href={homePath} aria-label={`${organizationName} dashboard`} />}
             >
               <BrandMark />
               <span className='grid min-w-0 flex-1 text-left leading-tight'>

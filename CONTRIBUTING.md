@@ -13,6 +13,14 @@ ExpoOS welcomes contributions from event organizers, event staff, and developers
 1. Fork the repository and follow the [local setup guide](README.md#run-locally).
 2. Keep the pull request focused on one problem. Update the relevant documentation when setup or user-facing behavior changes.
 3. Run `bun run check` for code changes and `bun run build` for changes that could affect the production build. For changes to a user workflow, try it in the local app.
-4. In the pull request, explain the problem, summarize what changed, and include how you verified it. Add screenshots for visible changes and note any migration or configuration steps.
+4. For changes to the workspace, invitations, or permissions, also run the database tests. They are skipped unless `TEST_DATABASE_URL` is set, and they **empty the tables** of that database, so its name must end in `_test`.
+
+   ```sh
+   createdb expoos_test
+   DATABASE_URL=postgresql://localhost:5432/expoos_test bun run db:deploy
+   TEST_DATABASE_URL=postgresql://localhost:5432/expoos_test bun run test
+   ```
+
+5. In the pull request, explain the problem, summarize what changed, and include how you verified it. Add screenshots for visible changes and note any migration or configuration steps.
 
 ExpoOS is distributed under the [MIT License](LICENSE).

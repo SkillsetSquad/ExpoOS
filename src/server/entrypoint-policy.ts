@@ -20,7 +20,8 @@ export interface OperationInput {
 export class CookieResult<Result> {
   constructor(
     readonly body: Result,
-    readonly cookie: string
+    readonly cookie: string,
+    readonly status = 200
   ) {}
 }
 
@@ -119,7 +120,7 @@ async function readJsonBody(
 
 export function createEntrypoints(
   readIdentity: ReadIdentity,
-  reportUnexpectedError?: (operationName: string) => void
+  reportUnexpectedError?: (error: unknown, request: Request) => void
 ) {
   function defineRoute<Result>(policy: AccessPolicy, operation: Operation<Result>) {
     return async function handle(
@@ -158,6 +159,7 @@ export function createEntrypoints(
         }
         if (result instanceof CookieResult) {
           return Response.json(result.body, {
+            status: result.status,
             headers: { ...responseHeaders, 'Set-Cookie': result.cookie }
           });
         }
@@ -169,7 +171,7 @@ export function createEntrypoints(
             { status: error.status, headers: responseHeaders }
           );
         }
-        reportUnexpectedError?.(operation.name);
+        reportUnexpectedError?.(error, request);
         return errorResponse(500);
       }
     };

@@ -1,0 +1,188 @@
+import 'server-only';
+
+import { Prisma } from '@prisma/expoos-client';
+import type { PrismaClient } from '@prisma/expoos-client';
+import { getPrisma } from '@/server/db/prisma';
+import { OperationError } from '@/server/entrypoint-policy';
+import {
+  eventAreasFor,
+  managesWorkspace,
+  organizationId,
+  type AuditAction,
+  type Grant,
+  type WorkspaceEvent
+} from './model';
+import { recordId } from './validation';
+
+export type Transaction = Prisma.TransactionClient;
+type Database = Transaction | PrismaClient;
+
+const maxAttempts = 10;
+
+function isWriteConflict(error: unknown) {
+  if (error instanceof Prisma.PrismaClientKnownRequestError)
+    return error.code === 'P2034' || error.code === 'P2002';
+  // The Postgres driver adapter reports some serialization failures without a Prisma code.
+  return (
+    error instanceof Error &&
+    error.name === 'DriverAdapterError' &&
+    (error.cause as { kind?: string } | undefined)?.kind === 'TransactionWriteConflict'
+  );
+}
+
+export async function workspaceTransaction<T>(
+  operation: (tx: Transaction) => Promise<T>
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await getPrisma().$transaction(operation, {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable
+      });
+    } catch (error) {
+      if (!isWriteConflict(error)) throw error;
+      if (attempt === maxAttempts)
+        throw new OperationError(409, 'The workspace changed. Try again.');
+      // A random delay keeps competing requests from colliding again in step.
+      await new Promise((resolve) => setTimeout(resolve, Math.random() * attempt * 25));
+    }
+  }
+}
+
+export function activeMembership(db: Database, userId: string) {
+  return db.membership.findFirst({
+    where: { organizationId, userId, removedAt: null, user: { disabled: false } },
+    include: {
+      user: { select: { id: true, name: true, email: true } },
+      grants: true,
+      organization: true
+    }
+  });
+}
+
+export const ownerMembership = { organizationId, role: 'OWNER', removedAt: null } as const;
+
+export function activeOwner(db: Database, user?: Prisma.UserWhereInput) {
+  return db.membership.findFirst({
+    where: { ...ownerMembership, user },
+    select: { id: true }
+  });
+}
+
+export async function requireManager(db: Database, userId: string) {
+  const member = await activeMembership(db, userId);
+  if (!member || !managesWorkspace(member.role)) throw new OperationError(403);
+  return member;
+}
+
+export async function workspaceEvents(
+  member: NonNullable<Awaited<ReturnType<typeof activeMembership>>>
+): Promise<WorkspaceEvent[]> {
+  const events = await getPrisma().event.findMany({
+    where: {
+      organizationId,
+      ...(managesWorkspace(member.role) ? {} : { staff: { some: { membershipId: member.id } } })
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { id: true, name: true }
+  });
+  const grants = new Map<string, Array<(typeof member.grants)[number]['permission']>>();
+  for (const grant of member.grants) {
+    const permissions = grants.get(grant.eventId) ?? [];
+    permissions.push(grant.permission);
+    grants.set(grant.eventId, permissions);
+  }
+  return events
+    .map((event) => ({
+      ...event,
+      areas: eventAreasFor(member.role, grants.get(event.id) ?? [])
+    }))
+    .filter((event) => event.areas.length > 0);
+}
+
+export function grantEventIds(grants: { eventId: string }[]) {
+  return [...new Set(grants.map((grant) => grant.eventId))];
+}
+
+export async function allEventIds(tx: Transaction) {
+  const events = await tx.event.findMany({ where: { organizationId }, select: { id: true } });
+  return events.map((event) => event.id);
+}
+
+export async function validateGrants(tx: Transaction, grants: Grant[]): Promise<Grant[]> {
+  const eventIds = grantEventIds(grants);
+  const count = await tx.event.count({ where: { organizationId, id: { in: eventIds } } });
+  if (count !== eventIds.length) throw new OperationError(400, 'Select existing events.');
+  const unique = new Map(grants.map((grant) => [grant.eventId + grant.permission, grant]));
+  return [...unique.values()];
+}
+
+export async function replaceGrants(tx: Transaction, membershipId: string, grants: Grant[]) {
+  await tx.eventGrant.deleteMany({ where: { membershipId } });
+  if (grants.length)
+    await tx.eventGrant.createMany({
+      data: grants.map((grant) => ({ ...grant, membershipId }))
+    });
+}
+
+type AuditData = {
+  action: AuditAction;
+  actor?: { id: string; name: string };
+  targetId?: string;
+  targetLabel?: string;
+  eventId?: string;
+  affectedEventIds?: string[];
+  details?: Prisma.InputJsonObject;
+};
+
+function auditRow({ actor, ...data }: AuditData) {
+  return { ...data, organizationId, actorId: actor?.id, actorName: actor?.name ?? 'System' };
+}
+
+export function audit(db: Database, entry: AuditData) {
+  return db.auditEntry.create({ data: auditRow(entry) });
+}
+
+export function auditMany(db: Database, entries: AuditData[]) {
+  return db.auditEntry.createMany({ data: entries.map(auditRow) });
+}
+
+export async function auditPage(
+  db: Database,
+  { action, eventId, after }: { action?: string; eventId?: string; after?: string },
+  pageSize = 50
+) {
+  const where = {
+    organizationId,
+    action,
+    ...(eventId ? { OR: [{ eventId }, { affectedEventIds: { has: eventId } }] } : {})
+  };
+  const cursorId = recordId.safeParse(after);
+  const cursor = cursorId.success
+    ? await db.auditEntry.findFirst({
+        where: { ...where, id: cursorId.data },
+        select: { id: true }
+      })
+    : null;
+  const matches = await db.auditEntry.findMany({
+    where,
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    ...(cursor ? { cursor, skip: 1 } : {}),
+    take: pageSize + 1
+  });
+  const rows = matches.slice(0, pageSize);
+  return {
+    rows,
+    hasPrevious: !!cursor,
+    nextCursor: matches.length > pageSize ? rows.at(-1)?.id : undefined
+  };
+}
+
+export async function auditAuth(action: Extract<AuditAction, `auth.${string}`>, userId: string) {
+  try {
+    const db = getPrisma();
+    const member = await activeMembership(db, userId);
+    if (member) await audit(db, { action, actor: member.user, targetId: member.id });
+  } catch {
+    console.error('ExpoOS could not record authentication activity', action);
+  }
+}
