@@ -1,3 +1,6 @@
+import { readDirectory, saveAttendee, mergeAttendees, addNote } from '@/features/attendees/records';
+import { roster, changeRegistration } from '@/features/attendees/registrations';
+import { exportDirectory, importDirectory } from '@/features/attendees/transfer';
 // Runs against a real PostgreSQL database and is skipped without TEST_DATABASE_URL.
 import { listDeliveries, changeDelivery, downloadEvidence } from '@/features/deliverables/service';
 import { salesOperation } from '@/features/sales/service';
@@ -174,6 +177,230 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
     process.env = saved;
   });
 
+  database('attendee identity, registration history and concurrent requests', async (db) => {
+    await createOwner(db);
+    const event = await saveEvent('owner', { name: 'One', startDate: null, endDate: null });
+    const other = await saveEvent('owner', { name: 'Two', startDate: null, endDate: null });
+    const person = {
+      email: ' Lee+1@Example.test ',
+      firstName: 'Lee',
+      phone: '+14155552671',
+      consent: true
+    };
+    const created = await saveAttendee('owner', person);
+    assert.ok('id' in created);
+    const { id } = created;
+    const existing = await saveAttendee('owner', {
+      ...person,
+      email: 'lee+1@example.test',
+      allowSimilar: true
+    });
+    assert.ok('exact' in existing && existing.exact && existing.duplicates[0].id === id);
+    const maybe = await saveAttendee('owner', { ...person, email: 'lee@example.test' });
+    assert.ok('exact' in maybe && !maybe.exact && maybe.duplicates.length === 1);
+    await db.attendee.update({ where: { id }, data: { verifiedAt: new Date() } });
+    const answers = [{ question: 'Diet', answer: 'Veg' }];
+    const register = () =>
+      changeRegistration('owner', event.id, 'register', { id, revision: 0, answers });
+    const attempts = await Promise.allSettled([register(), register()]);
+    assert.equal(attempts.filter((r) => r.status === 'fulfilled').length, 1);
+    await changeRegistration('owner', other.id, 'register', { id, revision: 0 });
+    await saveAttendee('owner', {
+      ...person,
+      id,
+      revision: 0,
+      email: 'new@example.test',
+      firstName: 'New'
+    });
+    await assert.rejects(saveAttendee('owner', { ...person, id, revision: 0 }));
+    const row = await db.attendee.findUniqueOrThrow({ where: { id } });
+    assert.equal(row.verifiedAt, null);
+    assert.equal(row.consent, false);
+    const first = await db.attendeeRegistration.findFirstOrThrow({ where: { eventId: event.id } });
+    assert.equal((first.snapshot as { firstName: string }).firstName, 'Lee');
+    assert.deepEqual(first.answers, answers);
+    await changeRegistration('owner', event.id, 'cancel', { registrationId: first.id });
+    await changeRegistration('owner', event.id, 'register', { id, revision: 1 });
+    assert.equal(await db.attendeeRegistration.count({ where: { attendeeId: id } }), 3);
+  });
+  database('the attendee source filter matches one source, not part of another', async (db) => {
+    await createOwner(db);
+    await saveAttendee('owner', { firstName: 'A', email: address('a'), source: 'Web' });
+    await saveAttendee('owner', { firstName: 'B', email: address('b'), source: 'website' });
+    const found = await readDirectory('owner', 'list', { source: 'web' });
+    assert.ok('total' in found && found.total === 1);
+  });
+  database(
+    'attendee grants are event scoped and check-in cannot search private fields',
+    async (db) => {
+      await createOwner(db);
+      const { id } = await saveEvent('owner', { name: 'One', startDate: null, endDate: null });
+      const other = await saveEvent('owner', { name: 'Two', startDate: null, endDate: null });
+      for (const permission of ['ATTENDEES', 'CHECK_IN', 'SALES'] as const) {
+        const membershipId = await join(db, 'owner', permission.toLowerCase(), 'STAFF');
+        await db.eventGrant.create({ data: { eventId: id, membershipId, permission } });
+      }
+      const info = { email: 'private@example.test', firstName: 'Jo' };
+      const reg = await changeRegistration('attendees', id, 'register', info);
+      const list = await roster('check_in', id, {});
+      assert.deepEqual(list.items, [
+        { id: reg.id, firstName: 'Jo', lastName: '', cancelledAt: null }
+      ]);
+      assert.equal((await roster('check_in', id, { q: 'private' })).total, 0);
+      await assert.rejects(
+        changeRegistration('check_in', id, 'cancel', { registrationId: reg.id })
+      );
+      await assert.rejects(roster('sales', id, {}));
+      await assert.rejects(roster('attendees', other.id, {}));
+      await assert.rejects(readDirectory('attendees', 'list', {}));
+      await assert.rejects(exportDirectory('attendees', {}));
+      await changeRegistration('attendees', id, 'cancel', { registrationId: reg.id });
+    }
+  );
+  database('roster contacts use event snapshots and search literal patterns', async (db) => {
+    await createOwner(db);
+    const event = await saveEvent('owner', { name: 'Snapshot', startDate: null, endDate: null });
+    const membershipId = await join(db, 'owner', 'eventstaff', 'STAFF');
+    await db.eventGrant.create({
+      data: { eventId: event.id, membershipId, permission: 'ATTENDEES' }
+    });
+    const saved = await saveAttendee('owner', {
+      firstName: 'Jo',
+      email: 'old@example.test',
+      phone: '+14155552671',
+      eventId: event.id
+    });
+    assert.ok('id' in saved);
+    await saveAttendee('owner', {
+      id: saved.id,
+      revision: 0,
+      firstName: 'Jo',
+      email: 'new@example.test',
+      phone: '+14155552672'
+    });
+    const item = (await roster('eventstaff', event.id, {})).items[0];
+    assert.ok('email' in item);
+    assert.equal(item.email, 'old@example.test');
+    assert.ok(item.snapshot && !('phone' in item.snapshot));
+    assert.equal((await roster('eventstaff', event.id, { q: 'old@' })).total, 1);
+    assert.equal((await roster('eventstaff', event.id, { q: 'new@' })).total, 0);
+    assert.equal((await roster('eventstaff', event.id, { q: '55552671' })).total, 0);
+    assert.equal((await roster('eventstaff', event.id, { q: '%' })).total, 0);
+    assert.equal((await roster('owner', event.id, { q: 'new@' })).total, 1);
+  });
+  database('directory source filters and export apply literal matches on all pages', async (db) => {
+    await createOwner(db);
+    for (let i = 0; i < 26; i++) {
+      await saveAttendee('owner', {
+        firstName: 'Match' + i,
+        email: `match${i}@example.test`,
+        source: 'Referral'
+      });
+    }
+    await saveAttendee('owner', {
+      firstName: 'Other',
+      email: 'other@example.test',
+      source: 'Referral partner'
+    });
+    const event = await saveEvent('owner', { name: 'Source', startDate: null, endDate: null });
+    const attendee = await db.attendee.findFirstOrThrow({ where: { email: 'other@example.test' } });
+    await changeRegistration('owner', event.id, 'register', {
+      id: attendee.id,
+      revision: attendee.revision,
+      source: 'Referral partner'
+    });
+    const eventMatches = await readDirectory('owner', 'list', {
+      eventId: event.id,
+      source: 'referral'
+    });
+    assert.ok('total' in eventMatches);
+    assert.equal(eventMatches.total, 0);
+    const list = await readDirectory('owner', 'list', { source: 'rEfErRaL' });
+    assert.ok('total' in list);
+    assert.equal(list.total, 26);
+    const wildcard = await readDirectory('owner', 'list', { q: '%' });
+    assert.ok('total' in wildcard);
+    assert.equal(wildcard.total, 0);
+    const csv = await exportDirectory('owner', { source: 'referral', page: 2 });
+    const output = Buffer.from(csv.data).toString();
+    assert.equal(output.split('\r\n').length, 27);
+    assert.ok(output.includes('match0@example.test') && output.includes('match25@example.test'));
+    assert.ok(!output.includes('other@example.test'));
+  });
+  database(
+    'merge retains history, respects verified identity and blocks overlapping events',
+    async (db) => {
+      await createOwner(db);
+      const { id } = await saveEvent('owner', { name: 'One', startDate: null, endDate: null });
+      const a = await saveAttendee('owner', {
+        firstName: 'A',
+        email: address('a'),
+        eventId: id,
+        consent: true
+      });
+      const b = await saveAttendee('owner', { firstName: 'B', email: address('b'), eventId: id });
+      assert.ok('id' in a && 'id' in b);
+      await addNote('owner', { id: b.id, text: 'Call' });
+      const merge = () =>
+        mergeAttendees('owner', {
+          keepId: a.id,
+          dropId: b.id,
+          keepRevision: 0,
+          dropRevision: 0,
+          fromRight: ['firstName']
+        });
+      await assert.rejects(merge(), /active registration/);
+      const reg = await db.attendeeRegistration.findFirstOrThrow({ where: { attendeeId: b.id } });
+      await changeRegistration('owner', id, 'cancel', { registrationId: reg.id });
+      await db.attendee.updateMany({ data: { verifiedAt: new Date() } });
+      await assert.rejects(merge(), /verified email/);
+      await db.attendee.update({ where: { id: b.id }, data: { verifiedAt: null } });
+      await merge();
+      const profile = await readDirectory('owner', 'profile', { id: b.id });
+      assert.ok('person' in profile && profile.person);
+      assert.equal(profile.person.id, a.id);
+      assert.equal(profile.person.firstName, 'B');
+      assert.equal(profile.person.consent, false);
+      assert.equal(profile.notes[0].text, 'Call');
+      assert.equal(profile.registrations.length, 2);
+    }
+  );
+  database(
+    'spreadsheet preview rechecks duplicates, filters export and round trips XLSX',
+    async (db) => {
+      await createOwner(db);
+      const form = new FormData();
+      form.set(
+        'file',
+        new File(
+          [
+            'firstName,email,phone\n=Lee,a@example.test,+14155552671\nLee,A@example.test,\nNo,bad,\nSam,b@example.test,'
+          ],
+          'people.csv'
+        )
+      );
+      const preview = await importDirectory('owner', form, false);
+      assert.ok('ready' in preview && preview.ready === 2);
+      form.set('token', preview.token);
+      await saveAttendee('owner', { firstName: 'Sam', email: address('b') });
+      await assert.rejects(importDirectory('owner', form, true), /changed/);
+      const next = await importDirectory('owner', form, false);
+      assert.ok('ready' in next && next.ready === 1);
+      form.set('token', next.token);
+      assert.deepEqual(await importDirectory('owner', form, true), { count: 1 });
+      const csv = await exportDirectory('owner', { q: 'Lee' });
+      const text = Buffer.from(csv.data).toString();
+      assert.ok(text.includes("'=Lee") && !text.includes('Sam'));
+      const book = await exportDirectory('owner', { format: 'xlsx' });
+      form.set('file', new File([new Uint8Array(book.data)], 'people.xlsx'));
+      const check = await importDirectory('owner', form, false);
+      assert.ok(
+        'ready' in check &&
+          check.ready === 0 &&
+          check.rows.every((r) => r.issue === 'Duplicate email')
+      );
+    }
+  );
   database('one concurrent first-owner signup creates an account and signs it in', async (db) => {
     assert.equal((await signup(address('outside'), {}, 'https://other.example')).status, 403);
     assert.equal((await signup(address('invalid'), { password: 'short' })).status, 400);
@@ -840,7 +1067,10 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
     const list = async () => workspaceEvents((await activeMembership(db, 'editor'))!);
     assert.deepEqual(
       (await list()).map((e) => e.areas),
-      [['overview', 'check-in'], ['check-in']]
+      [
+        ['overview', 'check-in'],
+        ['check-in', 'attendees']
+      ]
     );
     await assert.rejects(saveEvent('editor', { ...draft, revision: 0, managerId: null }, a.id), {
       status: 403
@@ -1020,7 +1250,7 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
     const events = await workspaceEvents((await activeMembership(db, 'staff'))!);
     assert.deepEqual(
       events.map(({ id, name, areas, canManage }) => ({ id, name, areas, canManage })),
-      [{ id: first.id, name: 'First', areas: ['check-in'], canManage: false }]
+      [{ id: first.id, name: 'First', areas: ['check-in', 'attendees'], canManage: false }]
     );
     await assert.rejects(invite('staff', 'friend'), { status: 403 });
     await assert.rejects(saveEvent('staff', { name: 'Third', startDate: null, endDate: null }), {

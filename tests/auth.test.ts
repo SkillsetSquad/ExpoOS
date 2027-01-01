@@ -54,6 +54,7 @@ test('accept TOTP setup only and list the expected sidebar pages', () => {
       '/admin/dashboard/companies',
       '/admin/dashboard/deliverables',
       '/admin/dashboard/check-in',
+      '/admin/dashboard/attendees',
       '/admin/dashboard/account'
     ]
   );
@@ -92,4 +93,24 @@ test('uploads require a signed-in same-origin request and keep the JSON size lim
     413
   );
   assert.deepEqual(await (await upload(send(form))).json(), { parsed: true });
+});
+
+const jsonOfSize = (size: number) =>
+  new Request(appOrigin + '/api/events/example/attendees/register', {
+    method: 'POST',
+    headers: { 'X-ExpoOS-Request': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify('a'.repeat(size))
+  });
+
+test('a route can accept bounded larger JSON without changing the default limit', async () => {
+  const { defineRoute } = createEntrypoints(async () => ({ userId: 'member' }));
+  const route = defineRoute(
+    'signed-in',
+    async () => ({ ok: true }),
+    'json',
+    undefined,
+    1024 * 1024
+  );
+  assert.equal((await route(jsonOfSize(150000))).status, 200);
+  assert.equal((await route(jsonOfSize(1024 * 1024))).status, 413);
 });

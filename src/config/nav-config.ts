@@ -7,7 +7,8 @@ export const navGroups: NavGroup[] = [
       { title: 'Sales CRM', url: '/admin/dashboard/leads', icon: 'building' },
       { title: 'Event Companies', url: '/admin/dashboard/companies', icon: 'briefcase' },
       { title: 'Deliverables', url: '/admin/dashboard/deliverables', icon: 'forms' },
-      { title: 'Check-in', url: '/admin/dashboard/check-in', icon: 'badgeCheck' }
+      { title: 'Check-in', url: '/admin/dashboard/check-in', icon: 'badgeCheck' },
+      { title: 'Event attendees', url: '/admin/dashboard/attendees', icon: 'user' }
     ]
   },
   {

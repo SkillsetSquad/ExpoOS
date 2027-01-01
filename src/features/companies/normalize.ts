@@ -11,3 +11,7 @@ export function normalizedName(name: string) {
 export function websiteDomain(website: string | null | undefined) {
   return website ? new URL(website).hostname.replace(/^www\./, '') : null;
 }
+
+export function escapePattern(value: string) {
+  return value.replace(/[\\%_]/g, '\\$&');
+}

@@ -96,6 +96,7 @@ enum WorkspaceRole {
 }
 
 enum EventPermission {
+  ATTENDEES
   SALES
   CHECK_IN
 }
@@ -117,6 +118,7 @@ model Organization {
   invitations Invitation[]
   audit       AuditEntry[]
   companies   Company[]
+  attendees   Attendee[]
 }
 
 enum EventStatus {
@@ -167,6 +169,7 @@ model Event {
   inviteGrants   InviteGrant[]
   companies      CompanyEvent[]
   packages       SponsorshipPackage[]
+  registrations AttendeeRegistration[]
 
   @@index([managerId])
   @@index([organizationId, createdAt, id])
@@ -299,6 +302,7 @@ model Company {
   contacts          CompanyContact[]
   events            CompanyEvent[]
   interactions      CompanyInteraction[]
+  attendees Attendee[]
 
   @@index([organizationId, normalizedName, id])
   @@index([organizationId, websiteDomain])
@@ -630,4 +634,77 @@ model SalesAttachment {
   requestId String @db.Uuid
 
   @@unique([dealId, requestId])
+}
+
+model Attendee {
+  id             String                 @id @default(cuid())
+  organizationId Int
+  organization   Organization           @relation(fields: [organizationId], references: [id])
+  firstName      String
+  lastName       String                 @default("")
+  email          String
+  emailKey       String
+  verifiedAt     DateTime?              @db.Timestamptz(3)
+  phone          String                 @default("")
+  country        String                 @default("")
+  state          String                 @default("")
+  city           String                 @default("")
+  company        String                 @default("")
+  companyId      String?
+  linkedCompany  Company?               @relation(fields: [companyId], references: [id])
+  jobTitle       String                 @default("")
+  industry       String                 @default("")
+  socials        String[]
+  tags           String[]
+  consent        Boolean                @default(false)
+  source         String
+  revision       Int                    @default(0)
+  createdAt      DateTime               @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime               @updatedAt @db.Timestamptz(3)
+  photo          AttendeePhoto?
+  registrations  AttendeeRegistration[]
+  entries        AttendeeEntry[]
+  mergedIntoId   String?
+  mergedInto     Attendee?              @relation("Merged", fields: [mergedIntoId], references: [id])
+  mergedFrom     Attendee[]             @relation("Merged")
+
+  @@index([organizationId, firstName, lastName, id])
+  @@index([organizationId, phone])
+  @@index([mergedIntoId])
+}
+
+model AttendeePhoto {
+  attendeeId String   @id
+  attendee   Attendee @relation(fields: [attendeeId], references: [id])
+  data       Bytes
+}
+
+model AttendeeRegistration {
+  id           String    @id @default(cuid())
+  attendeeId   String
+  attendee     Attendee  @relation(fields: [attendeeId], references: [id])
+  eventId      String
+  event        Event     @relation(fields: [eventId], references: [id])
+  source       String
+  snapshot     Json
+  answers      Json
+  registeredAt DateTime  @default(now()) @db.Timestamptz(3)
+  cancelledAt  DateTime? @db.Timestamptz(3)
+
+  @@index([attendeeId, registeredAt])
+  @@index([eventId, registeredAt])
+}
+
+model AttendeeEntry {
+  id         String   @id @default(cuid())
+  attendeeId String
+  attendee   Attendee @relation(fields: [attendeeId], references: [id])
+  kind       String
+  actorId    String
+  actor      String
+  text       String
+  details    Json?
+  at         DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([attendeeId, at])
 }

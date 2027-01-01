@@ -181,8 +181,12 @@ export async function workspaceEvents(
       // Event settings managers keep their existing areas. Company access needs an explicit Sales
       // grant. Anyone assigned a delivery can open Deliverables.
       const canAccessCompanies = canManageWorkspace || permissions.includes('SALES');
-      const areas = eventAreasFor(canManage ? 'ADMIN' : member.role, permissions).filter(
-        (area) => canAccessCompanies || !['companies', 'leads', 'deliverables'].includes(area)
+      const areas = eventAreasFor(canManage ? 'ADMIN' : member.role, permissions).filter((area) =>
+        area === 'attendees'
+          ? canManageWorkspace ||
+            permissions.includes('ATTENDEES') ||
+            permissions.includes('CHECK_IN')
+          : canAccessCompanies || !['companies', 'leads', 'deliverables'].includes(area)
       );
       if (event.companies.length && !areas.includes('deliverables')) areas.push('deliverables');
       return {

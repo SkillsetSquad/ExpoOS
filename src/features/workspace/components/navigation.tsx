@@ -176,6 +176,7 @@ export function WorkspaceNavigationProvider({
         { title: 'Organization', url: dashboard + '/organization', icon: 'building' },
         eventsItem,
         { title: 'Team', url: dashboard + '/team', icon: 'account' },
+        { title: 'Attendees', url: dashboard + '/attendees', icon: 'teams' },
         { title: 'Companies', url: dashboard + '/companies', icon: 'addressBook' },
         { title: 'Activity', url: dashboard + '/activity', icon: 'search' }
       );

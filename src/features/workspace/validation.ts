@@ -104,7 +104,9 @@ export const roleSchema = z
   .object({
     role: z.enum(['ADMIN', 'STAFF']),
     grants: z
-      .array(z.object({ eventId: recordId, permission: z.enum(['SALES', 'CHECK_IN']) }))
+      .array(
+        z.object({ eventId: recordId, permission: z.enum(['SALES', 'CHECK_IN', 'ATTENDEES']) })
+      )
       .max(500)
   })
   .refine(({ role, grants }) => role === 'STAFF' || !grants.length, {

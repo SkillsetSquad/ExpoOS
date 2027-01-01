@@ -21,8 +21,11 @@ ExpoOS is in early development. Here’s what works today.
 - Account security settings, including the ability to sign out on other devices
 - One organization per installation with multiple events, currency and timezone defaults, and an activity log
 - Team invitations and event-specific permissions for Sales and Check-in staff
-- Event Sales CRM with shared companies, customizable deal stages, Kanban and list views, follow-ups and private attachments
-- Sponsorship proposals, confirmed package inventory and delivery tracking, with separate payment and refund records
+- Event profiles with a logo and banner, and a public read-only API for your event website
+- A company directory shared across events, with contacts and interaction history
+- Event Sales CRM with customizable deal stages, Kanban and list views, follow-ups and private attachments
+- Sponsorship packages, proposals and inventory, with separate payment and refund records
+- Sponsor deliverables with assignees, deadlines, private evidence files and approvals
 - A protected dashboard with a collapsible sidebar, command search, and light, dark, and system themes
 
 ### Working with deals
@@ -31,13 +34,15 @@ Open **Sales CRM** inside an event. Owners, admins and staff with Sales permissi
 
 A proposal captures the catalogue price and negotiated unit price. An owner or admin can confirm an agreement early or mark a package deal Won to reserve inventory and create its deliverables in one step. Sales staff can mark package deals Won once confirmed. Closing a deal stops its reminders and leaves payments unchanged. Marking a deal Lost also releases its confirmed package, so only an owner or admin can do that. Record receipts and refunds separately in Companies.
 
+Follow-ups appear in the app using the event timezone. Deal attachments accept PDF, JPEG and PNG files up to 5 MB each. They are stored in PostgreSQL and included in database backups.
+
 ### Sponsor deliverables
 
 Set a department, team member and deadline for each package deliverable before confirming it. Use a fixed date or an offset from the event start. Confirmation freezes dates and quantities, so rescheduling the event or editing the catalogue leaves existing commitments intact.
 
-Open **Deliverables** inside the event. Owners and admins can assign work and review submissions. Sales can view the event list. Other team members see only their own assignments, without needing Sales access. Assignees and workspace administrators can attach private PDF, JPEG and PNG evidence, record progress and submit completed work. Reviewers can approve or request changes with a reason. Older deliveries keep their recorded quantities and require an administrator to fill in any missing assignment details.
+Open **Deliverables** inside the event. Owners and admins can assign work and review submissions. Sales can view the event list. Other team members see only their own assignments, without needing Sales access. Assignees and workspace administrators can attach private PDF, JPEG and PNG evidence, record progress and submit completed work. Owners and admins can approve or request changes with a reason. Work that is in review or approved is locked. Unfinished items past their deadline are marked overdue, based on the event timezone.
 
-Follow-ups appear in the app using the event timezone. Deal attachments accept PDF, JPEG and PNG files up to 5 MB each. They are stored in PostgreSQL and included in database backups.
+Each deliverable holds up to 20 evidence files of 5 MB each. They are stored in PostgreSQL and included in database backups. Older deliveries keep their recorded quantities and require an administrator to fill in any missing assignment details.
 
 ## Where we’re headed
 
@@ -76,7 +81,7 @@ You’ll need Node.js 22, Bun, and a dedicated PostgreSQL database.
 
 ### Upgrading an existing installation
 
-Apply the database migrations with `bun run db:deploy` and regenerate the Prisma client with `bun run db:generate` before building. Restart the app with the new release. Existing organizations and owner accounts keep their access.
+Apply the database migrations with `bun run db:deploy` and regenerate the Prisma client with `bun run db:generate` before building. Restart the app with the new release. Existing organizations and owner accounts keep their access. Before confirming an existing sponsorship package or marking its deal Won, give each of its deliverables a department, team member and deadline.
 
 Team members keep their accounts and credentials. Invite their existing email addresses from **Team**. Owners and admins can access all events. Only the owner manages Admin access. Removing or demoting an admin revokes the pending invitations they sent. Staff can have Sales, Check-in, or both for each assigned event. New events start with the organization currency and timezone. Change them per event in **Events**. Owners and admins can assign one active team member as event manager. That person can manage the event, its targets, branding and publication, and use its operational areas. A staff event manager also needs an explicit Sales grant for that event to access its Companies area. Only owners and admins can create events or change the assignment. Removing the assignment preserves separate Sales and Check-in permissions.
 

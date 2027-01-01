@@ -5,10 +5,17 @@ export const organizationId = 1;
 export const dashboard = '/admin/dashboard';
 export const workspaceHome = dashboard + '/overview';
 
-export const eventAreas = ['overview', 'leads', 'companies', 'deliverables', 'check-in'] as const;
+export const eventAreas = [
+  'overview',
+  'leads',
+  'companies',
+  'deliverables',
+  'check-in',
+  'attendees'
+] as const;
 export type EventArea = (typeof eventAreas)[number];
 export type WorkspaceRole = 'OWNER' | 'ADMIN' | 'STAFF';
-export type EventPermission = 'SALES' | 'CHECK_IN';
+export type EventPermission = 'SALES' | 'CHECK_IN' | 'ATTENDEES';
 export type Grant = { eventId: string; permission: EventPermission };
 export type WorkspaceEvent = Pick<
   EventDetails,
@@ -24,7 +31,8 @@ export const roleNames: Record<WorkspaceRole, string> = {
 };
 export const permissionLabels: Record<EventPermission, string> = {
   SALES: 'Sales',
-  CHECK_IN: 'Check-in'
+  CHECK_IN: 'Check-in',
+  ATTENDEES: 'Attendee management'
 };
 
 export function eventPath(id: string, area?: EventArea) {
@@ -52,10 +60,16 @@ export function eventAreasFor(role: WorkspaceRole, grants: EventPermission[]): E
   const areas: EventArea[] = [];
   if (grants.includes('SALES')) areas.push('leads', 'companies', 'deliverables');
   if (grants.includes('CHECK_IN')) areas.push('check-in');
+  if (grants.includes('ATTENDEES') || grants.includes('CHECK_IN')) areas.push('attendees');
   return areas;
 }
 
 export const auditLabels = {
+  'attendee.changed': 'Attendee changed',
+  'attendee.registration': 'Registration changed',
+  'attendee.merge': 'Attendees merged',
+  'attendee.import': 'Attendees imported',
+  'attendee.export': 'Attendees exported',
   'sales.pipeline': 'Sales pipeline changed',
   'sales.deal': 'Sales deal changed',
   'organization.created': 'Organization set up',

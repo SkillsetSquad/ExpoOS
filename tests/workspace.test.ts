@@ -56,22 +56,25 @@ test('event areas reflect both staff assignments and organization-wide admin acc
     'leads',
     'companies',
     'deliverables',
-    'check-in'
+    'check-in',
+    'attendees'
   ]);
   assert.deepEqual(eventAreasFor('ADMIN', []), [
     'overview',
     'leads',
     'companies',
     'deliverables',
-    'check-in'
+    'check-in',
+    'attendees'
   ]);
   assert.deepEqual(eventAreasFor('STAFF', []), []);
-  assert.deepEqual(eventAreasFor('STAFF', ['CHECK_IN']), ['check-in']);
+  assert.deepEqual(eventAreasFor('STAFF', ['CHECK_IN']), ['check-in', 'attendees']);
   assert.deepEqual(eventAreasFor('STAFF', ['SALES', 'CHECK_IN']), [
     'leads',
     'companies',
     'deliverables',
-    'check-in'
+    'check-in',
+    'attendees'
   ]);
   assert.equal(
     inviteSchema.safeParse({ role: 'OWNER', email: 'staff@example.test', grants: [] }).success,

@@ -1,5 +1,5 @@
 import 'server-only';
-import { normalizedName, websiteDomain } from './normalize';
+import { escapePattern, normalizedName, websiteDomain } from './normalize';
 import type { Prisma } from '@prisma/expoos-client';
 import { createHash } from 'node:crypto';
 import { getPrisma } from '@/server/db/prisma';
@@ -30,10 +30,6 @@ import {
   search,
   whatsappNumber
 } from './validation';
-
-function escapePattern(value: string) {
-  return value.replace(/[\\%_]/g, '\\$&');
-}
 
 export function companySearch(q: string): Prisma.CompanyWhereInput {
   if (!q) return {};

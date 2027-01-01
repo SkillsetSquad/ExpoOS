@@ -155,7 +155,8 @@ export function createEntrypoints(
     policy: AccessPolicy,
     operation: Operation<Result>,
     format: 'json' | 'multipart' = 'json',
-    multipartLimit = maxUploadBytes
+    multipartLimit = maxUploadBytes,
+    jsonLimit = maxBodyBytes
   ) {
     return async function handle(
       request: Request,
@@ -183,7 +184,7 @@ export function createEntrypoints(
         const payload = await readBody(
           rawAuth ? request.clone() : request,
           multipart,
-          multipart ? multipartLimit : maxBodyBytes
+          multipart ? multipartLimit : jsonLimit
         );
         if ('status' in payload) {
           if (payload.status === 415)

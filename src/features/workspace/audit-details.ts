@@ -6,7 +6,7 @@ export function describeDetails(details: unknown, eventNames: Map<string, string
     return details.map((value) => describeDetails(value, eventNames)).join(', ') || 'None';
   if (details === null) return 'None';
   if (typeof details !== 'object')
-    return details === 'SALES' || details === 'CHECK_IN'
+    return details === 'SALES' || details === 'CHECK_IN' || details === 'ATTENDEES'
       ? permissionLabels[details]
       : String(details);
   return Object.entries(details)
