@@ -136,16 +136,34 @@ export function WorkspaceNavigationProvider({
       return event.areas.includes(area) ? [{ ...item, url: eventPath(event.id, area) }] : [];
     });
     const settings: NavGroup['items'] = [...navGroups[1].items];
+    const eventsItem: NavGroup['items'][number] = {
+      title: 'Events',
+      url: dashboard + '/events',
+      icon: 'calendar'
+    };
+    const sponsorItem: NavGroup['items'][number] = {
+      title: 'Sponsors',
+      url: event ? eventPath(event.id) + '/sponsors' : dashboard + '/sponsors',
+      icon: 'star'
+    };
     if (managesWorkspace(role)) {
       settings.unshift(
         { title: 'Organization', url: dashboard + '/organization', icon: 'building' },
-        { title: 'Events', url: dashboard + '/events', icon: 'dashboard' },
+        eventsItem,
         { title: 'Team', url: dashboard + '/team', icon: 'account' },
         { title: 'Companies', url: dashboard + '/companies', icon: 'addressBook' },
         { title: 'Activity', url: dashboard + '/activity', icon: 'search' }
       );
     } else if (anyCanManage) {
-      settings.unshift({ title: 'Events', url: dashboard + '/events', icon: 'dashboard' });
+      settings.unshift(eventsItem);
+    }
+    if (event?.areas.includes('companies') || (!event && managesWorkspace(role))) {
+      const index = settings.indexOf(eventsItem);
+      if (index < 0) routes.push(sponsorItem);
+      else {
+        eventsItem.parent = sponsorItem.parent = 'Events';
+        settings.splice(index + 1, 0, sponsorItem);
+      }
     }
     return [
       ...(routes.length ? [{ label: '', items: routes }] : []),

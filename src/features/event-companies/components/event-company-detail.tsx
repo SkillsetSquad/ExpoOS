@@ -1,4 +1,9 @@
 'use client';
+import { CompanyFormSheet } from '@/features/company-directory/company-form-sheet';
+import { getCompanyProfile } from '@/features/company-directory/api';
+import type { CompanyProfile } from '@/features/company-directory/types';
+
+import { CompanySponsorship } from '@/features/sponsorship/components';
 
 import { useEffect, useState } from 'react';
 import { Icons } from '@/components/icons';
@@ -52,6 +57,7 @@ interface ContentProps {
   eventId: string;
   companyId: string;
   isManager: boolean;
+  allowProfileEdit?: boolean;
   onRoleChange: (companyId: string, role: CompanyRole, revision: number) => void;
   // #8 — companyId and the saved occurredAt are forwarded so the parent can
   // update only the affected row's timestamp in place.
@@ -66,6 +72,7 @@ function CompanyDetailContent({
   eventId,
   companyId,
   isManager,
+  allowProfileEdit,
   onRoleChange,
   onInteractionSaved
 }: ContentProps) {
@@ -86,6 +93,32 @@ function CompanyDetailContent({
   // #7 — separate error for load-more so existing rows/cursor are preserved.
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
 
+  const [editing, setEditing] = useState<CompanyProfile>();
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileError, setProfileError] = useState('');
+  async function editProfile() {
+    setProfileError('');
+    setProfileBusy(true);
+    try {
+      setEditing(await getCompanyProfile(companyId));
+    } catch {
+      setProfileError('Could not load company for editing.');
+    } finally {
+      setProfileBusy(false);
+    }
+  }
+  async function refreshProfile() {
+    setEditing(undefined);
+    setProfileBusy(true);
+    try {
+      const updated = await fetchEventCompanyDetail(eventId, companyId);
+      setDetail((current) => current && { ...current, company: updated.company });
+    } catch {
+      setProfileError('Company saved. Reopen the sponsor to see the changes.');
+    } finally {
+      setProfileBusy(false);
+    }
+  }
   const [roleError, setRoleError] = useState<string | null>(null);
   const [contactAssignError, setContactAssignError] = useState<string | null>(null);
 
@@ -255,7 +288,29 @@ function CompanyDetailContent({
 
         {/* Full-profile link — managers only */}
         {isManager && (
-          <div>
+          <div className='flex flex-wrap items-center gap-3'>
+            {allowProfileEdit && !isArchived && (
+              <>
+                <Button
+                  variant='secondary'
+                  disabled={profileBusy}
+                  onClick={() => void editProfile()}
+                >
+                  Edit Company
+                </Button>
+                {profileError && (
+                  <p role='alert' className='text-destructive text-sm'>
+                    {profileError}
+                  </p>
+                )}
+                <CompanyFormSheet
+                  open={!!editing}
+                  editing={editing}
+                  onClose={() => setEditing(undefined)}
+                  onSaved={() => void refreshProfile()}
+                />
+              </>
+            )}
             <a
               href={`${dashboard}/companies/${detail.company.id}`}
               className='text-primary text-sm hover:underline'
@@ -368,6 +423,12 @@ function CompanyDetailContent({
           )}
         </section>
 
+        <CompanySponsorship
+          archived={isArchived}
+          eventId={eventId}
+          companyId={companyId}
+          isManager={isManager}
+        />
         {/* Log interaction — hidden for archived companies */}
         {!isArchived && (
           <section aria-labelledby='log-heading'>
@@ -496,6 +557,7 @@ interface SheetProps {
   companyId: string | null;
   lastCompanyId: string | null;
   isManager: boolean;
+  allowProfileEdit?: boolean;
   onClose: () => void;
   onRoleChange: (companyId: string, role: CompanyRole, revision: number) => void;
   onInteractionSaved: (companyId: string, occurredAt: string) => void;
@@ -511,6 +573,7 @@ export function EventCompanyDetail({
   companyId,
   lastCompanyId,
   isManager,
+  allowProfileEdit,
   onClose,
   onRoleChange,
   onInteractionSaved
@@ -528,6 +591,7 @@ export function EventCompanyDetail({
             eventId={eventId}
             companyId={renderedId}
             isManager={isManager}
+            allowProfileEdit={allowProfileEdit}
             onRoleChange={onRoleChange}
             onInteractionSaved={onInteractionSaved}
           />

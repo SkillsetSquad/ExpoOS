@@ -11,6 +11,7 @@ export interface EventCompanyListItem {
   logoUrl: string | null;
   archivedAt: string | null;
   link: {
+    assignments?: { name: string; units: number }[];
     role: CompanyRole;
     revision: number;
   };

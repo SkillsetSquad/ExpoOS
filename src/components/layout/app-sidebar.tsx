@@ -26,6 +26,7 @@ import { useWorkspaceNavigation } from '@/features/workspace/components/navigati
 import { useAccount, signOut } from './providers';
 import { cn } from '@/lib/utils';
 import type { NavGroup, NavItem } from '@/types';
+import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { Icons } from '../icons';
@@ -80,9 +81,20 @@ export default function AppSidebar() {
               </SidebarGroupLabel>
             )}
             <SidebarMenu className='gap-0.5'>
-              {group.items.map((item) => (
-                <NavMainItem key={item.url} item={item} active={item.url === activeUrl} />
-              ))}
+              {group.items.map((item, index) =>
+                item.parent ? (
+                  group.items.findIndex((child) => child.parent === item.parent) === index && (
+                    <NavDisclosure
+                      key={item.parent}
+                      title={item.parent}
+                      items={group.items.filter((child) => child.parent === item.parent)}
+                      activeUrl={activeUrl}
+                    />
+                  )
+                ) : (
+                  <NavMainItem key={item.url} item={item} active={item.url === activeUrl} />
+                )
+              )}
             </SidebarMenu>
           </SidebarGroup>
         ))}
@@ -100,6 +112,73 @@ function getActiveUrl(pathname: string, groups: NavGroup[]) {
     .flatMap((group) => group.items.map((item) => item.url))
     .filter((url) => pathname === url || pathname.startsWith(url + '/'))
     .toSorted((a, b) => b.length - a.length)[0];
+}
+
+function NavDisclosure({
+  title,
+  items,
+  activeUrl
+}: {
+  title: string;
+  items: NavItem[];
+  activeUrl?: string;
+}) {
+  const { state, isMobile } = useSidebar();
+  const { navigate } = useWorkspaceNavigation();
+  const active = items.some((item) => item.url === activeUrl);
+  const [expanded, setExpanded] = useState<boolean>();
+  const open = expanded ?? (active && !isMobile);
+  const Icon = Icons.galleryVerticalEnd;
+  if (!isMobile && state === 'collapsed')
+    return (
+      <SidebarMenuItem>
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <SidebarMenuButton aria-label={title} isActive={active} className={itemClass} />
+            }
+          >
+            <Icon />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side='right' align='start'>
+            {items.map((item) => {
+              const Child = Icons[item.icon];
+              return (
+                <DropdownMenuItem
+                  key={item.url}
+                  className='min-h-11'
+                  aria-current={activeUrl === item.url ? 'page' : undefined}
+                  onClick={() => navigate(item.url)}
+                >
+                  <Child />
+                  {item.title}
+                </DropdownMenuItem>
+              );
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </SidebarMenuItem>
+    );
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        aria-expanded={open}
+        onClick={() => setExpanded(!open)}
+        className={cn(itemClass, 'min-h-11', active && 'border-sidebar-primary/50 border-l-2')}
+      >
+        <Icon />
+        <span>{title}</span>
+        <Icons.chevronDown className={cn('ml-auto', open && 'rotate-180')} />
+      </SidebarMenuButton>
+      {open && (
+        <SidebarMenu className='pl-4'>
+          {items.map((item) => (
+            <NavMainItem key={item.url} item={item} active={item.url === activeUrl} />
+          ))}
+        </SidebarMenu>
+      )}
+    </SidebarMenuItem>
+  );
 }
 
 function NavMainItem({ item, active }: { item: NavItem; active: boolean }) {
@@ -122,7 +201,7 @@ function NavMainItem({ item, active }: { item: NavItem; active: boolean }) {
         }
         tooltip={item.title}
         isActive={active}
-        className={itemClass}
+        className={cn(itemClass, item.parent && 'min-h-11')}
         onClick={() => setOpenMobile(false)}
       >
         <Icon />

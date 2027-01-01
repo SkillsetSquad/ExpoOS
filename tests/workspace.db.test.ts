@@ -33,6 +33,8 @@ import {
   sponsorshipReceipts,
   sponsorshipRevenue
 } from '@/features/companies/sponsorship';
+import { listPackages, editPackages } from '@/features/companies/packages';
+import { listAssignments, assignPackage, changeAssignment } from '@/features/companies/assignments';
 import { appHost, appOrigin } from '@/features/auth/config';
 import { authEndpoint } from '@/features/auth/operations';
 import { activeMembership, auditPage, workspaceEvents } from '@/features/workspace/data';
@@ -1150,7 +1152,7 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
         dubai.id
       );
 
-      const picker = await eventCompanies('sales', dubai.id, { q: 'ftmo' }, true);
+      const picker = await eventCompanies('sales', dubai.id, { q: 'ftmo' }, 'search');
       assert.deepEqual(Object.keys(picker.items[0]!).toSorted(), [
         'id',
         'link',
@@ -1170,7 +1172,7 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
       );
       await assert.rejects(companyProfile('sales', companyId), { status: 403 });
       await assert.rejects(eventCompany('sales', companyId, london.id), { status: 404 });
-      await assert.rejects(eventCompanies('check-in', dubai.id, {}, true), { status: 404 });
+      await assert.rejects(eventCompanies('check-in', dubai.id, {}, 'search'), { status: 404 });
       await assert.rejects(sponsorshipRevenue('sales', companyId, undefined, dubai.id), {
         status: 403
       });
@@ -1197,7 +1199,7 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
       );
       const after = companyCursor({ id: companyId, normalizedName: 'ftmo' });
       assert.deepEqual((await listCompanies('owner', { after })).items, []);
-      assert.deepEqual((await eventCompanies('sales', dubai.id, { after }, true)).items, []);
+      assert.deepEqual((await eventCompanies('sales', dubai.id, { after }, 'search')).items, []);
       await archiveContact('owner', companyId, ana.id, ana.revision, true);
       await assert.rejects(listContacts('owner', companyId, ana.id), { status: 409 });
       const archivedContacts = await listContacts('owner', companyId, undefined, true);
@@ -1211,11 +1213,11 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
 
       const archived = await archiveCompany('owner', companyId, updated.revision, true);
       await assert.rejects(listCompanies('owner', { after }), { status: 409 });
-      await assert.rejects(eventCompanies('sales', dubai.id, { after }, true), {
+      await assert.rejects(eventCompanies('sales', dubai.id, { after }, 'search'), {
         status: 409
       });
-      assert.equal((await eventCompanies('sales', dubai.id, {}, true)).items.length, 0);
-      assert.equal((await eventCompanies('sales', dubai.id, {}, false)).items.length, 1);
+      assert.equal((await eventCompanies('sales', dubai.id, {}, 'search')).items.length, 0);
+      assert.equal((await eventCompanies('sales', dubai.id, {}, 'list')).items.length, 1);
       assert.equal((await companyProfile('owner', companyId)).events.length, 3);
       await assert.rejects(
         logInteraction('sales', { companyId, channel: 'NOTE', summary: 'After archive' }, dubai.id),
@@ -1235,6 +1237,196 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
       );
       assert.ok(!JSON.stringify(entries).includes('private-tax-id'));
       assert.ok(!JSON.stringify(entries).includes('Private relationship note'));
+    }
+  );
+
+  database(
+    'custom packages preserve agreements, enforce inventory and scope fulfillment',
+    async (db) => {
+      await createOwner(db);
+      const { id } = await saveEvent('owner', { name: 'Expo', startDate: null, endDate: null });
+      const other = await saveEvent('owner', { name: 'Other', startDate: null, endDate: null });
+      const sales = await join(db, 'owner', 'sales', 'STAFF');
+      await changeMembership('owner', sales, 0, {
+        role: 'STAFF',
+        grants: [{ eventId: id, permission: 'SALES' }]
+      });
+      const created = await saveCompany('owner', { name: 'Exhibitor' }, false);
+      if (!created.saved) throw new Error('Missing company');
+      const companyId = created.company.id;
+      await saveParticipation('owner', id, { companyId, role: 'EXHIBITOR' });
+      await saveParticipation('owner', other.id, { companyId, role: 'BOTH' });
+      assert.equal((await eventCompanies('sales', id, {}, 'sponsors')).items.length, 0);
+      assert.equal(
+        (await eventCompanies('owner', other.id, {}, 'sponsors')).items[0]?.id,
+        companyId
+      );
+      await assert.rejects(eventCompanies('sales', other.id, {}, 'sponsors'), { status: 404 });
+      const fields = {
+        name: 'Media',
+        currency: 'USD',
+        price: '125.125',
+        capacity: 2,
+        benefits: [{ label: 'VIP', quantity: 3, unit: 'passes' }],
+        deliverables: [{ label: 'Posts', quantity: 2 }]
+      };
+      const edit = (data: unknown) => editPackages('owner', id, 'save-package', data);
+      await assert.rejects(editPackages('sales', id, 'save-package', fields), { status: 403 });
+      await assert.rejects(listPackages('sales', other.id), { status: 404 });
+      await assert.rejects(edit({ ...fields, capacity: 0 }), { status: 400 });
+      await edit(fields);
+      const catalogue = async () => (await listPackages('sales', id)).items;
+      const offer = (await catalogue())[0];
+      const version = { packageId: offer.id, revision: 0 };
+      const deal = {
+        ...version,
+        companyId,
+        units: 2,
+        unitPrice: '100.125',
+        requestId: randomUUID()
+      };
+      await assert.rejects(assignPackage('sales', id, deal), { status: 403 });
+      await assert.rejects(assignPackage('owner', other.id, deal), { status: 404 });
+      const results = await Promise.allSettled(
+        [deal, { ...deal, requestId: randomUUID() }].map((d) => assignPackage('owner', id, d))
+      );
+      assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+      assert.equal(results.find((r) => r.status === 'rejected')?.reason.status, 409);
+      assert.equal((await eventCompanies('sales', id, {}, 'sponsors')).items[0]?.id, companyId);
+      const saved = await db.sponsorshipAssignment.findFirstOrThrow();
+      await assignPackage('owner', id, { ...deal, requestId: saved.requestId });
+      assert.equal((await catalogue())[0].remaining, 0);
+      await assert.rejects(edit({ ...fields, ...version, capacity: 1 }), { status: 409 });
+      await edit({ ...fields, ...version, name: 'Changed', benefits: [], deliverables: [] });
+      await editPackages('owner', id, 'archive-package', {
+        ...version,
+        revision: 1,
+        archived: true
+      });
+      await assert.rejects(
+        assignPackage('owner', id, { ...deal, requestId: randomUUID(), revision: 2 }),
+        { status: 409 }
+      );
+      const read = async () => (await listAssignments('sales', id, companyId)).items[0];
+      const row = await read();
+      assert.equal(row.name, 'Media');
+      assert.equal(row.total, '200.25');
+      assert.equal(row.archived, true);
+      assert.deepEqual(row.benefits, [{ label: 'VIP', quantity: 6, unit: 'passes' }]);
+      assert.equal(row.deliverables[0].quantity, 4);
+      const update = {
+        assignmentId: row.id,
+        revision: 0,
+        deliverableId: row.deliverables[0].id,
+        completed: 3
+      };
+      await editPackages('owner', other.id, 'save-package', fields);
+      const otherOffer = (await listPackages('owner', other.id)).items[0];
+      await assignPackage('owner', other.id, {
+        ...deal,
+        packageId: otherOffer.id,
+        revision: otherOffer.revision,
+        requestId: randomUUID()
+      });
+      const otherAgreement = (await listAssignments('owner', other.id, companyId)).items[0];
+      await assert.rejects(
+        changeAssignment('sales', id, 'update-delivery', {
+          assignmentId: otherAgreement.id,
+          revision: otherAgreement.revision,
+          deliverableId: otherAgreement.deliverables[0].id,
+          completed: 1
+        }),
+        { status: 404 }
+      );
+      assert.equal(
+        (await listAssignments('owner', other.id, companyId)).items[0].deliverables[0].completed,
+        0
+      );
+      await assert.rejects(
+        changeAssignment('sales', id, 'update-delivery', { ...update, completed: 5 }),
+        { status: 400 }
+      );
+      await changeAssignment('sales', id, 'update-delivery', update);
+      assert.equal((await read()).deliverables[0].completed, 3);
+      await assert.rejects(changeAssignment('sales', id, 'cancel-package', update), {
+        status: 403
+      });
+      await assert.rejects(changeAssignment('owner', id, 'cancel-package', update), {
+        status: 409
+      });
+      await changeAssignment('owner', id, 'cancel-package', { ...update, revision: 1 });
+      assert.equal((await catalogue())[0].remaining, 2);
+      assert.equal((await eventCompanies('sales', id, {}, 'sponsors')).items.length, 0);
+      await assert.rejects(
+        changeAssignment('sales', id, 'update-delivery', { ...update, revision: 2 }),
+        { status: 409 }
+      );
+      assert.equal(await db.sponsorshipPayment.count(), 0);
+      await edit({ ...fields, name: 'Unlimited', capacity: null });
+      const [first, last] = await catalogue();
+      const items = [last, first].map(({ id, revision }) => ({ packageId: id, revision }));
+      await editPackages('owner', id, 'reorder-packages', { items });
+      assert.equal((await catalogue())[0].remaining, null);
+      await assert.rejects(editPackages('owner', id, 'reorder-packages', { items }), {
+        status: 409
+      });
+      const snapshot = await listPackages('owner', id);
+      const moveRef = (p: (typeof snapshot.items)[number]) => ({
+        packageId: p.id,
+        revision: p.revision,
+        position: p.position
+      });
+      const move = {
+        source: moveRef(snapshot.items[0]),
+        target: moveRef(snapshot.items[1]),
+        catalogueVersion: snapshot.catalogueVersion
+      };
+      await editPackages('owner', id, 'reorder-packages', move);
+      assert.equal((await catalogue())[1].id, snapshot.items[0].id);
+      await assert.rejects(editPackages('owner', id, 'reorder-packages', move), { status: 409 });
+      const reverse = await listPackages('owner', id);
+      await editPackages('owner', id, 'reorder-packages', {
+        source: moveRef(reverse.items[1]),
+        target: moveRef(reverse.items[0]),
+        catalogueVersion: reverse.catalogueVersion
+      });
+      await edit({ ...fields, name: 'Third' });
+      const beforeMiddleChange = await listPackages('owner', id);
+      const spanningMove = {
+        source: moveRef(beforeMiddleChange.items[0]),
+        target: moveRef(beforeMiddleChange.items[2]),
+        catalogueVersion: beforeMiddleChange.catalogueVersion
+      };
+      const middle = beforeMiddleChange.items[1];
+      await edit({ ...fields, packageId: middle.id, revision: middle.revision, name: 'Revised' });
+      await assert.rejects(editPackages('owner', id, 'reorder-packages', spanningMove), {
+        status: 409
+      });
+      assert.deepEqual(
+        (await catalogue()).map((p) => p.id),
+        beforeMiddleChange.items.map((p) => p.id)
+      );
+      const unlimited = (await catalogue())[0];
+      const large = {
+        ...deal,
+        packageId: unlimited.id,
+        revision: unlimited.revision,
+        units: 999999,
+        unitPrice: '999999999999999.999',
+        requestId: randomUUID()
+      };
+      await Promise.all([assignPackage('owner', id, large), assignPackage('owner', id, large)]);
+      assert.equal((await read()).total, '999998999999999999000.001');
+      assert.equal((await catalogue())[0].assigned, 999999);
+      await assert.rejects(assignPackage('owner', id, { ...large, units: 1 }), { status: 409 });
+      await assert.rejects(
+        saveEvent(
+          'owner',
+          { name: 'Expo', currency: 'EUR', startDate: null, endDate: null, revision: 0 },
+          id
+        ),
+        { status: 409 }
+      );
     }
   );
 

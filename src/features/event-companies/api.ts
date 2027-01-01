@@ -16,12 +16,12 @@ function base(eventId: string) {
 
 export async function fetchEventCompanies(
   eventId: string,
-  options?: { q?: string; after?: string }
+  options?: { q?: string; after?: string; sponsors?: boolean }
 ): Promise<PagedResult<EventCompanyListItem>> {
   const params = new URLSearchParams();
   if (options?.q) params.set('q', options.q);
   if (options?.after) params.set('after', options.after);
-  const url = `${base(eventId)}/list${params.size ? '?' + params : ''}`;
+  const url = `${base(eventId)}/${options?.sponsors ? 'sponsors' : 'list'}${params.size ? '?' + params : ''}`;
   const res = await fetch(url, { headers: { 'X-ExpoOS-Request': '1' } });
   if (!res.ok) throw new Error(await res.text());
   return res.json() as Promise<PagedResult<EventCompanyListItem>>;

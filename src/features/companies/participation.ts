@@ -37,15 +37,26 @@ export async function eventCompanies(
   userId: string,
   eventId: string,
   query: unknown,
-  picker: boolean
+  mode: 'list' | 'search' | 'sponsors'
 ) {
   const { q, after } = input(companySearchPage, query);
   const db = getPrisma();
   const { member } = await requireCompanyEventAccess(db, userId, eventId);
+  const picker = mode === 'search';
+  const sponsors = mode === 'sponsors';
+  const participation = sponsors
+    ? {
+        eventId,
+        OR: [
+          { role: { not: 'EXHIBITOR' as const } },
+          { assignments: { some: { cancelledAt: null } } }
+        ]
+      }
+    : { eventId };
   const where = {
     organizationId: member.organizationId,
     ...companySearch(q),
-    ...(picker ? { archivedAt: null } : { events: { some: { eventId } } })
+    ...(picker ? { archivedAt: null } : { events: { some: participation } })
   };
   const pagination = {
     where: await companyPageWhere(db, where, after),
@@ -79,6 +90,13 @@ export async function eventCompanies(
         events: {
           where: { eventId },
           select: {
+            assignments: sponsors
+              ? {
+                  where: { cancelledAt: null },
+                  orderBy: { confirmedAt: 'desc' },
+                  select: { name: true, units: true }
+                }
+              : false,
             role: true,
             revision: true,
             _count: { select: { contacts: { where: { contact: { archivedAt: null } } } } }

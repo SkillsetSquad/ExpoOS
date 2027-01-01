@@ -31,6 +31,7 @@ A company save returns `{ saved: true, company: { id, revision } }` or `{ saved:
 
 | Method and operation | Inputs |
 | --- | --- |
+| GET `sponsors` | Optional `q` and `after`. Lists sponsors, dual-role companies and companies with active package agreements. Includes confirmed package names and units. |
 | GET `list`, `search` | Optional `q` and `after`. List returns companies already linked. Search returns company name, website domain, ID, and any existing link in this event. |
 | GET `profile`, `activity` | `companyId`, plus optional `after` for activity. Returns linked company identity, assigned contacts, or this event's activity. |
 | POST `link` | `companyId`, `role` (`SPONSOR`, `EXHIBITOR`, or `BOTH`), and the link's `revision` for a role change. Repeating the current role returns the existing link. Removing a sponsorship role requires Owner or Admin access. |
@@ -45,3 +46,20 @@ Payment totals are exact decimal strings by currency. Refund amounts are negativ
 ## Logos
 
 `POST /api/companies/logo/{companyId}` accepts multipart `revision` and `file`, or `revision` and `remove=1`. Owners and Admins can upload still JPEG, PNG, or WebP files up to 5 MB. Render the returned `logoUrl`. Event responses include an event-scoped URL that requires access to the linked event.
+
+## Sponsorship packages
+
+Use the event Companies prefix. Owners and admins manage the catalogue, confirm agreements and cancel them. Staff with this event's Sales grant can read packages and agreements and update delivery. Any linked company can hold packages, including exhibitors. Payment permissions are unchanged.
+
+| Method and operation | Inputs |
+| --- | --- |
+| GET `packages` | Returns event currency and ordered items including archived offers, assigned units and remaining units (null for unlimited). |
+| POST `save-package` | Send `name`, optional `description`, event `currency`, decimal string `price`, `capacity` (positive integer or null), ordered `benefits` and `deliverables` arrays. Include `packageId` and `revision` together on update. |
+| POST `archive-package` | `packageId`, `revision`, `archived`. Reprice archived offers before restoring if the event currency changed. |
+| POST `reorder-packages` | `source` and `target` objects with `packageId`, `position`, and `revision`, plus `catalogueVersion` from GET `packages`. Moves source to target's position; a stale catalogue returns 409. The previous `items` array of every package's `packageId` and `revision` in the new order remains supported. |
+| GET `assignments` | `companyId`. Returns locked terms, totals and delivery progress, including cancelled agreements. |
+| POST `assign-package` | `companyId`, `packageId`, package `revision`, positive integer `units`, decimal string `unitPrice`, UUID `requestId`. Reuse the same UUID for a retry. |
+| POST `update-delivery` | `assignmentId`, assignment `revision`, `deliverableId`, absolute integer `completed` between zero and the agreed quantity. |
+| POST `cancel-package` | `assignmentId`, assignment `revision`. Releases units and freezes progress. |
+
+Each line has a label, positive integer quantity and optional unit. Assignment quantities include the unit multiplier. Writes return `{ saved: true }`. Reload after a write or conflict. Catalogue edits never rewrite agreements. Confirmations and cancellations never create payments or refunds.

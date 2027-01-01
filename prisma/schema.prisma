@@ -163,6 +163,7 @@ model Event {
   staff          EventGrant[]
   inviteGrants   InviteGrant[]
   companies      CompanyEvent[]
+  packages       SponsorshipPackage[]
 
   @@index([managerId])
   @@index([organizationId, createdAt, id])
@@ -330,6 +331,7 @@ model CompanyEvent {
   contacts     CompanyEventContact[]
   interactions CompanyInteraction[]
   payments     SponsorshipPayment[]
+  assignments  SponsorshipAssignment[]
   revision     Int                   @default(0)
 
   @@id([companyId, eventId])
@@ -385,4 +387,73 @@ model SponsorshipPayment {
   @@unique([companyId, eventId, requestId])
   @@index([companyId, paidOn, id])
   @@index([companyId, eventId, receiptId])
+}
+
+model SponsorshipPackage {
+  id          String                  @id @default(cuid())
+  eventId     String
+  event       Event                   @relation(fields: [eventId], references: [id])
+  name        String
+  description String
+  currency    String                  @db.VarChar(3)
+  price       Decimal                 @db.Decimal(18, 3)
+  capacity    Int?
+  position    Int
+  archived    Boolean                 @default(false)
+  revision    Int                     @default(0)
+  lines       SponsorshipLine[]
+  assignments SponsorshipAssignment[]
+
+  @@unique([eventId, id])
+}
+
+model SponsorshipLine {
+  id          String             @id @default(cuid())
+  packageId   String
+  package     SponsorshipPackage @relation(fields: [packageId], references: [id], onDelete: Cascade)
+  deliverable Boolean
+  position    Int
+  label       String
+  quantity    Int
+  unit        String
+
+  @@unique([packageId, deliverable, position])
+}
+
+model SponsorshipAssignment {
+  id              String                @id @default(cuid())
+  eventId         String
+  companyId       String
+  companyEvent    CompanyEvent          @relation(fields: [companyId, eventId], references: [companyId, eventId])
+  packageId       String
+  package         SponsorshipPackage    @relation(fields: [eventId, packageId], references: [eventId, id])
+  requestId       String                @db.Uuid
+  packageRevision Int
+  name            String
+  description     String
+  currency        String                @db.VarChar(3)
+  price           Decimal               @db.Decimal(18, 3)
+  unitPrice       Decimal               @db.Decimal(18, 3)
+  units           Int
+  benefits        Json
+  deliverables    SponsorshipDelivery[]
+  confirmedAt     DateTime              @default(now()) @db.Timestamptz(3)
+  cancelledAt     DateTime?             @db.Timestamptz(3)
+  revision        Int                   @default(0)
+
+  @@unique([companyId, eventId, requestId])
+  @@index([eventId, packageId, cancelledAt])
+}
+
+model SponsorshipDelivery {
+  id           String                @id @default(cuid())
+  assignmentId String
+  assignment   SponsorshipAssignment @relation(fields: [assignmentId], references: [id])
+  position     Int
+  label        String
+  quantity     BigInt
+  unit         String
+  completed    BigInt                @default(0)
+
+  @@unique([assignmentId, position])
 }

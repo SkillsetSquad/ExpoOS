@@ -183,6 +183,14 @@ export async function saveEvent(
     const changed = changedKeys(before, after);
     // Saving without changes must not invalidate other editors' revisions or fill the audit log.
     if (!changed.length) return savedResult(previous);
+    if (
+      data.currency !== previous.currency &&
+      (await tx.sponsorshipPackage.count({ where: { eventId: previous.id, archived: false } }))
+    )
+      throw new OperationError(
+        409,
+        'Archive active sponsorship packages before changing the event currency.'
+      );
     const saved = await tx.event.update({
       where: { id: previous.id },
       data: { ...data, revision: { increment: 1 } }

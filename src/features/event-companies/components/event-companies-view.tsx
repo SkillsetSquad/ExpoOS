@@ -1,9 +1,11 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import { eventEditPath } from '@/features/workspace/model';
 import { Icons } from '@/components/icons';
 import { PageHeader } from '@/components/layout/page-header';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
   Table,
@@ -65,9 +67,22 @@ interface Props {
   eventId: string;
   eventName: string;
   isManager: boolean;
+  sponsors?: boolean;
 }
 
-export function EventCompaniesView({ eventId, eventName, isManager }: Props) {
+function packageSummary(company: EventCompanyListItem) {
+  return (
+    company.link.assignments
+      ?.map((a) => (a.units > 1 ? a.name + ' × ' + a.units : a.name))
+      .join(', ') || '—'
+  );
+}
+function status(company: EventCompanyListItem) {
+  if (company.archivedAt) return 'Archived';
+  return company.link.assignments?.length ? 'Confirmed' : 'No package';
+}
+
+export function EventCompaniesView({ eventId, eventName, isManager, sponsors = false }: Props) {
   const [companies, setCompanies] = useState<EventCompanyListItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | undefined>();
   // Start in loading state; the fetch effect will clear it.
@@ -93,10 +108,10 @@ export function EventCompaniesView({ eventId, eventName, isManager }: Props) {
     const delay = search ? 300 : 0;
     const timer = setTimeout(async () => {
       try {
-        const page = await fetchEventCompanies(
-          eventId,
-          search.trim() ? { q: search.trim() } : undefined
-        );
+        const page = await fetchEventCompanies(eventId, {
+          q: search.trim() || undefined,
+          sponsors
+        });
         if (!cancelled && version === requestVersion.current) {
           setCompanies(page.items);
           setNextCursor(page.nextCursor);
@@ -116,7 +131,7 @@ export function EventCompaniesView({ eventId, eventName, isManager }: Props) {
     };
     // refreshKey lets external actions (retry, link) re-trigger without changing search.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [eventId, search, refreshKey]);
+  }, [eventId, search, refreshKey, sponsors]);
 
   async function loadMore() {
     if (!nextCursor || loading) return;
@@ -125,6 +140,7 @@ export function EventCompaniesView({ eventId, eventName, isManager }: Props) {
     try {
       const page = await fetchEventCompanies(eventId, {
         q: search.trim() || undefined,
+        sponsors,
         after: nextCursor
       });
       if (version !== requestVersion.current) return;
@@ -160,18 +176,28 @@ export function EventCompaniesView({ eventId, eventName, isManager }: Props) {
   return (
     <main className='space-y-5 p-4 md:p-6'>
       <PageHeader
-        title='Companies'
-        description={`Companies linked to ${eventName}.`}
+        title={sponsors ? 'Sponsors' : 'Companies'}
+        description={sponsors ? eventName : `Companies linked to ${eventName}.`}
         actions={
-          <Button
-            onClick={(event) => {
-              linkOpenerRef.current = event.currentTarget;
-              setShowLink(true);
-            }}
-          >
-            <Icons.add aria-hidden className='mr-1.5 size-4' />
-            Link company
-          </Button>
+          <div className='flex flex-wrap gap-2'>
+            {sponsors && isManager && (
+              <Link
+                className={buttonVariants({ variant: 'outline' })}
+                href={eventEditPath(eventId) + '#packages'}
+              >
+                Browse packages
+              </Link>
+            )}
+            <Button
+              onClick={(event) => {
+                linkOpenerRef.current = event.currentTarget;
+                setShowLink(true);
+              }}
+            >
+              <Icons.add aria-hidden className='mr-1.5 size-4' />
+              {sponsors ? 'Add sponsor' : 'Link company'}
+            </Button>
+          </div>
         }
       />
 
@@ -183,8 +209,8 @@ export function EventCompaniesView({ eventId, eventName, isManager }: Props) {
           />
           <Input
             type='search'
-            aria-label='Search linked companies'
-            placeholder='Search companies…'
+            aria-label={sponsors ? 'Search sponsors' : 'Search linked companies'}
+            placeholder={sponsors ? 'Search sponsors…' : 'Search companies…'}
             className='pl-8'
             value={search}
             onChange={(e) => {
@@ -197,7 +223,9 @@ export function EventCompaniesView({ eventId, eventName, isManager }: Props) {
         <p aria-live='polite' className='text-muted-foreground text-sm'>
           {loading
             ? 'Loading…'
-            : `${companies.length} compan${companies.length === 1 ? 'y' : 'ies'}`}
+            : sponsors
+              ? `${companies.length} sponsor${companies.length === 1 ? '' : 's'}`
+              : `${companies.length} compan${companies.length === 1 ? 'y' : 'ies'}`}
         </p>
         {search && (
           <Button
@@ -214,7 +242,10 @@ export function EventCompaniesView({ eventId, eventName, isManager }: Props) {
       </div>
 
       {fetchError && (
-        <div className='text-destructive rounded-lg border border-dashed p-6 text-center text-sm'>
+        <div
+          role='alert'
+          className='text-destructive rounded-lg border border-dashed p-6 text-center text-sm'
+        >
           {fetchError}
           <Button
             variant='ghost'
@@ -234,7 +265,13 @@ export function EventCompaniesView({ eventId, eventName, isManager }: Props) {
         <div className='rounded-xl border border-dashed p-10 text-center'>
           <Icons.building aria-hidden className='text-muted-foreground mx-auto mb-3 size-8' />
           <p className='text-sm font-medium'>
-            {search ? 'No companies match your search.' : 'No companies linked to this event yet.'}
+            {sponsors
+              ? search
+                ? 'No sponsors match your search.'
+                : 'No sponsors yet.'
+              : search
+                ? 'No companies match your search.'
+                : 'No companies linked to this event yet.'}
           </p>
           {!search && (
             <Button
@@ -244,7 +281,7 @@ export function EventCompaniesView({ eventId, eventName, isManager }: Props) {
                 setShowLink(true);
               }}
             >
-              Link the first company
+              {sponsors ? 'Add first sponsor' : 'Link the first company'}
             </Button>
           )}
         </div>
@@ -259,7 +296,14 @@ export function EventCompaniesView({ eventId, eventName, isManager }: Props) {
                 <TableRow>
                   <TableHead className='pl-4 font-semibold'>Company</TableHead>
                   <TableHead className='font-semibold'>Role</TableHead>
-                  <TableHead className='font-semibold'>Last activity</TableHead>
+                  {sponsors ? (
+                    <>
+                      <TableHead className='font-semibold'>Package</TableHead>
+                      <TableHead className='font-semibold'>Status</TableHead>
+                    </>
+                  ) : (
+                    <TableHead className='font-semibold'>Last activity</TableHead>
+                  )}
                   <TableHead className='sr-only'>Open detail</TableHead>
                 </TableRow>
               </TableHeader>
@@ -282,16 +326,25 @@ export function EventCompaniesView({ eventId, eventName, isManager }: Props) {
                           {company.website.replace(/^https?:\/\//, '')}
                         </div>
                       )}
-                      {company.archivedAt && (
+                      {!sponsors && company.archivedAt && (
                         <span className='text-muted-foreground text-xs'> · Archived</span>
                       )}
                     </TableCell>
                     <TableCell>
                       <RoleBadge role={company.link.role} />
                     </TableCell>
-                    <TableCell className='text-muted-foreground text-sm'>
-                      {formatRelativeDate(company.lastInteractionAt) ?? '—'}
-                    </TableCell>
+                    {sponsors ? (
+                      <>
+                        <TableCell className='max-w-64 whitespace-normal break-words'>
+                          {packageSummary(company)}
+                        </TableCell>
+                        <TableCell>{status(company)}</TableCell>
+                      </>
+                    ) : (
+                      <TableCell className='text-muted-foreground text-sm'>
+                        {formatRelativeDate(company.lastInteractionAt) ?? '—'}
+                      </TableCell>
+                    )}
                     <TableCell />
                   </TableRow>
                 ))}
@@ -318,13 +371,20 @@ export function EventCompaniesView({ eventId, eventName, isManager }: Props) {
                     </span>
                   )}
                   {/* #13 — same archived label as desktop */}
-                  {company.archivedAt && (
+                  {!sponsors && company.archivedAt && (
                     <span className='text-muted-foreground block text-xs'>Archived</span>
                   )}
-                  {company.lastInteractionAt && (
-                    <span className='text-muted-foreground block text-xs'>
-                      Last activity: {formatRelativeDate(company.lastInteractionAt)}
+                  {sponsors ? (
+                    <span className='text-muted-foreground block text-sm break-words'>
+                      {!!company.link.assignments?.length && packageSummary(company) + ' · '}
+                      {status(company)}
                     </span>
+                  ) : (
+                    company.lastInteractionAt && (
+                      <span className='text-muted-foreground block text-xs'>
+                        Last activity: {formatRelativeDate(company.lastInteractionAt)}
+                      </span>
+                    )
                   )}
                 </button>
               </li>
@@ -343,11 +403,18 @@ export function EventCompaniesView({ eventId, eventName, isManager }: Props) {
 
       {/* Detail sheet */}
       <EventCompanyDetail
+        allowProfileEdit={sponsors}
         eventId={eventId}
         companyId={openId}
         lastCompanyId={lastId}
         isManager={isManager}
-        onClose={() => setOpenId(null)}
+        onClose={() => {
+          setOpenId(null);
+          if (sponsors) {
+            requestVersion.current++;
+            setRefreshKey((k) => k + 1);
+          }
+        }}
         onRoleChange={handleRoleChange}
         onInteractionSaved={(savedCompanyId, occurredAt) => {
           // #8 — update only the affected row's timestamp in-place using the
@@ -368,6 +435,8 @@ export function EventCompaniesView({ eventId, eventName, isManager }: Props) {
 
       <LinkCompanyDialog
         eventId={eventId}
+        sponsors={sponsors}
+        canCreate={sponsors && isManager}
         open={showLink}
         openerRef={linkOpenerRef}
         onLinked={handleLinked}

@@ -1,5 +1,7 @@
 'use client';
 
+import { PackageCatalogue } from '@/features/sponsorship/components';
+
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { PageShell } from '@/components/layout/page-shell';
@@ -82,6 +84,7 @@ export function EventForm({
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [pendingStatus, setPendingStatus] = useState<EventStatus | null>(null);
+  const [packageEditing, setPackageEditing] = useState(false);
 
   const dirty =
     JSON.stringify(values) !== JSON.stringify(savedValues) ||
@@ -184,14 +187,28 @@ export function EventForm({
     };
   }, []);
 
-  useSwitchGuard(dirty ? { name: values.name || 'New event', save: () => save(false) } : null);
+  const guarded = dirty || packageEditing;
+  useSwitchGuard(
+    guarded
+      ? {
+          name: values.name || 'New event',
+          save: () => {
+            if (packageEditing) {
+              setFormError('Save or cancel the package draft before leaving.');
+              return Promise.resolve(false);
+            }
+            return save(false);
+          }
+        }
+      : null
+  );
 
   useEffect(() => {
-    if (!dirty) return;
+    if (!guarded) return;
     const warn = (unload: BeforeUnloadEvent) => unload.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  }, [guarded]);
 
   useEffect(() => {
     if (Object.keys(errors).length)
@@ -448,6 +465,14 @@ export function EventForm({
         </form>
         <EventPreview {...values} images={images} />
       </div>
+      {record.id && canAssign && (
+        <PackageCatalogue
+          key={record.id}
+          eventId={record.id}
+          currency={savedValues.currency}
+          onEditingChange={setPackageEditing}
+        />
+      )}
     </PageShell>
   );
 }

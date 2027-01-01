@@ -19,8 +19,15 @@ function ConfirmDialog({ title, description, confirmLabel, onConfirm, onCancel }
   // A layout effect closes the dialog while it is still on the page, which hands focus back.
   useLayoutEffect(() => {
     const element = dialog.current!;
+    const stopEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') event.stopPropagation();
+    };
+    element.addEventListener('keydown', stopEscape);
     element.showModal();
-    return () => element.close();
+    return () => {
+      element.removeEventListener('keydown', stopEscape);
+      element.close();
+    };
   }, []);
   return (
     <dialog

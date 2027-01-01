@@ -37,6 +37,10 @@ export function EventSwitcher() {
 
   function switchTo(event: WorkspaceEvent) {
     const segment = pathname.split('/').at(-1);
+    if (segment === 'sponsors' && event.areas.includes('companies')) {
+      visit(eventPath(event.id) + '/sponsors');
+      return;
+    }
     visit(eventPath(event.id, event.areas.find((area) => area === segment) ?? event.areas[0]));
   }
 
