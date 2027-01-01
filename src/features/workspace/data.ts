@@ -3,6 +3,7 @@ import 'server-only';
 import { Prisma } from '@prisma/expoos-client';
 import type { PrismaClient } from '@prisma/expoos-client';
 import { getPrisma } from '@/server/db/prisma';
+import { apiPrincipal, type ApiPrincipal } from '@/server/api-principal';
 import { OperationError } from '@/server/entrypoint-policy';
 import {
   eventAreasFor,
@@ -80,7 +81,24 @@ export function workspaceSnapshot<T>(operation: (tx: Transaction) => Promise<T>)
   });
 }
 
-export function activeMembership(db: Database, userId: string) {
+/** What an API key may do: the same as an admin. Its events and permissions are checked by the API. */
+async function apiKeyMembership(db: Database, { actorId, name }: ApiPrincipal) {
+  return {
+    id: actorId,
+    organizationId,
+    userId: actorId,
+    role: 'ADMIN' as const,
+    revision: 0,
+    removedAt: null,
+    user: { id: actorId, name, email: '' },
+    grants: [] as Prisma.EventGrantGetPayload<object>[],
+    organization: await db.organization.findUniqueOrThrow({ where: { id: organizationId } })
+  };
+}
+
+export async function activeMembership(db: Database, userId: string) {
+  const key = apiPrincipal(userId);
+  if (key) return apiKeyMembership(db, key);
   return db.membership.findFirst({
     where: { organizationId, userId, removedAt: null, user: { disabled: false } },
     include: {

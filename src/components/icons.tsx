@@ -2,6 +2,7 @@ import {
   IconAdjustmentsHorizontal,
   IconAlertCircle,
   IconAlertTriangle,
+  IconApi,
   IconArrowRight,
   IconBell,
   IconBold,
@@ -73,6 +74,7 @@ import {
   IconProps,
   IconRefresh,
   IconRosetteDiscountCheck,
+  IconTicket,
   IconSearch,
   IconSelector,
   IconSend,
@@ -212,7 +214,9 @@ export const Icons = {
   star: IconStar,
   sparkles: IconSparkles,
   badgeCheck: IconRosetteDiscountCheck,
+  ticket: IconTicket,
   lock: IconLock,
+  api: IconApi,
 
   // Data / Charts
   trendingDown: IconTrendingDown,

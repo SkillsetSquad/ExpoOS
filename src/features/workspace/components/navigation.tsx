@@ -178,6 +178,7 @@ export function WorkspaceNavigationProvider({
         { title: 'Team', url: dashboard + '/team', icon: 'account' },
         { title: 'Attendees', url: dashboard + '/attendees', icon: 'teams' },
         { title: 'Companies', url: dashboard + '/companies', icon: 'addressBook' },
+        { title: 'API', url: dashboard + '/api', icon: 'api' },
         { title: 'Activity', url: dashboard + '/activity', icon: 'search' }
       );
     } else if (anyCanManage) {

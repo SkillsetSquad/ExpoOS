@@ -13,7 +13,6 @@ import {
   label,
   logChange,
   peopleWhere,
-  requireAdmin,
   versioned,
   type Context
 } from './context';
@@ -226,7 +225,7 @@ export async function moveDeal(ctx: Context, body: unknown) {
     proposal &&
     (!proposal.assignmentId || proposal.assignment?.cancelledAt)
   ) {
-    if (!ctx.manager)
+    if (!ctx.settles)
       throw new OperationError(
         403,
         'An owner or admin must confirm the package before Sales can mark this deal won.'
@@ -237,7 +236,7 @@ export async function moveDeal(ctx: Context, body: unknown) {
     target.outcome === 'LOST' && !proposal?.assignment?.cancelledAt ? proposal?.assignmentId : null;
   if (released) {
     // Cancelling an agreement is for owners and admins, whichever screen it starts from.
-    if (!ctx.manager)
+    if (!ctx.settles)
       throw new OperationError(
         403,
         'An owner or admin must mark this deal lost, because it releases a confirmed package.'
@@ -272,7 +271,7 @@ export async function moveDeal(ctx: Context, body: unknown) {
 }
 
 export async function confirmDeal(ctx: Context, body: unknown) {
-  requireAdmin(ctx);
+  if (!ctx.settles) throw new OperationError(403);
   const { tx } = ctx;
   const data = input(versioned, body);
   const deal = await findDeal(ctx, data);

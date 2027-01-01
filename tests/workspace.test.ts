@@ -57,7 +57,8 @@ test('event areas reflect both staff assignments and organization-wide admin acc
     'companies',
     'deliverables',
     'check-in',
-    'attendees'
+    'attendees',
+    'tickets'
   ]);
   assert.deepEqual(eventAreasFor('ADMIN', []), [
     'overview',
@@ -65,7 +66,8 @@ test('event areas reflect both staff assignments and organization-wide admin acc
     'companies',
     'deliverables',
     'check-in',
-    'attendees'
+    'attendees',
+    'tickets'
   ]);
   assert.deepEqual(eventAreasFor('STAFF', []), []);
   assert.deepEqual(eventAreasFor('STAFF', ['CHECK_IN']), ['check-in', 'attendees']);

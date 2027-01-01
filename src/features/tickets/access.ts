@@ -1,0 +1,50 @@
+import 'server-only';
+import { active, missing } from '@/features/attendees/common';
+import { activeMembership, audit, type Transaction } from '@/features/workspace/data';
+import { managesWorkspace, organizationId } from '@/features/workspace/model';
+import { OperationError } from '@/server/entrypoint-policy';
+
+export async function ticketAccess(tx: Transaction, userId: string, eventId: string) {
+  const member = await activeMembership(tx, userId);
+  if (!member) return missing();
+  const event = await tx.event.findFirst({ where: { id: eventId, organizationId } });
+  if (!event) return missing();
+  const directory = managesWorkspace(member.role);
+  const canConfigure = directory || event.managerId === member.id;
+  const canIssue =
+    directory ||
+    member.grants.some((grant) => grant.eventId === eventId && grant.permission === 'ATTENDEES');
+  if (!canConfigure && !canIssue) return missing();
+  return { tx, event, directory, canConfigure, canIssue, actor: member.user };
+}
+
+export type TicketContext = Awaited<ReturnType<typeof ticketAccess>>;
+
+export function requireTicketPermission(allowed: boolean) {
+  if (!allowed) throw new OperationError(403);
+}
+
+export function attendeeScope(ctx: TicketContext) {
+  return {
+    ...active,
+    ...(!ctx.directory
+      ? { registrations: { some: { eventId: ctx.event.id, cancelledAt: null } } }
+      : {})
+  };
+}
+
+export function ticketAudit(
+  ctx: TicketContext,
+  change: string,
+  targetId: string,
+  targetLabel?: string
+) {
+  return audit(ctx.tx, {
+    action: 'ticket.changed',
+    actor: ctx.actor,
+    eventId: ctx.event.id,
+    targetId,
+    targetLabel,
+    details: { change }
+  });
+}

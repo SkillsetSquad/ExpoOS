@@ -25,6 +25,7 @@ import {
   type Actor
 } from './common';
 import type { Registration, Roster } from './api';
+import { assertEventSeat } from '@/features/tickets/capacity';
 import { escapePattern } from '@/features/companies/normalize';
 
 async function access(tx: Transaction, userId: string, eventId: string) {
@@ -47,25 +48,33 @@ export async function register(
   eventId: string,
   a: Attendee,
   source: string,
-  answers: Registration['answers']
+  answers: Registration['answers'],
+  saved = snapshot(a)
 ) {
   const event = await tx.event.findFirst({
     where: { id: eventId, organizationId },
-    select: { name: true }
+    select: { name: true, ticketCapacity: true }
   });
   if (!event) return missing();
   if (
     await tx.attendeeRegistration.count({ where: { eventId, attendeeId: a.id, cancelledAt: null } })
   )
     conflict('Already registered for this event.');
+  await assertEventSeat(tx, eventId, event.ticketCapacity);
   const row = await tx.attendeeRegistration.create({
-    data: { eventId, attendeeId: a.id, snapshot: snapshot(a), source, answers },
+    data: { eventId, attendeeId: a.id, snapshot: saved, source, answers },
     select: { id: true }
   });
   await log(tx, actor, a.id, 'Registered for ' + event.name, { registrationId: row.id }, eventId);
   return row;
 }
-export function roster(userId: string, eventId: string, query: unknown): Promise<Roster> {
+export function roster(
+  userId: string,
+  eventId: string,
+  query: unknown,
+  /** Search only what was captured for this event, not the shared profile. */
+  eventOnly = false
+): Promise<Roster> {
   const args = input(z.object({ q: z.string().trim().max(160).default(''), page }), query);
   return workspaceSnapshot(async (tx) => {
     const { manager, canManage } = await access(tx, userId, eventId);
@@ -77,6 +86,16 @@ export function roster(userId: string, eventId: string, query: unknown): Promise
         .filter(Boolean)
         .map((term) => {
           const contains = { contains: escapePattern(term), mode: 'insensitive' as const };
+          if (eventOnly)
+            return {
+              OR: ['firstName', 'lastName', 'email'].map((field) => ({
+                snapshot: {
+                  path: [field],
+                  string_contains: escapePattern(term),
+                  mode: 'insensitive' as const
+                }
+              }))
+            };
           return {
             OR: [
               { attendee: { firstName: contains } },
@@ -103,7 +122,14 @@ export function roster(userId: string, eventId: string, query: unknown): Promise
       orderBy: [{ registeredAt: 'desc' }, { id: 'desc' }],
       take: 25,
       skip: (args.page - 1) * 25,
-      include: { attendee: { select: { firstName: true, lastName: true, email: true } } }
+      include: {
+        attendee: { select: { firstName: true, lastName: true, email: true } },
+        tickets: {
+          where: { state: 'ISSUED' },
+          take: 1,
+          select: { code: true, snapshot: true, ticket: { select: { name: true } } }
+        }
+      }
     });
     return {
       manager,
@@ -112,7 +138,22 @@ export function roster(userId: string, eventId: string, query: unknown): Promise
       items: rows.map((r) => {
         const { firstName, lastName, email } = r.attendee;
         const cancelledAt = r.cancelledAt?.toISOString() ?? null;
-        const basic = { id: r.id, firstName, lastName, cancelledAt };
+        const issued = r.tickets[0];
+        const savedName = (issued?.snapshot as { name?: string } | null)?.name;
+        const basic = {
+          id: r.id,
+          firstName,
+          lastName,
+          cancelledAt,
+          ...(issued
+            ? {
+                ticket: {
+                  name: savedName ?? issued.ticket.name,
+                  ...(canManage ? { code: issued.code } : {})
+                }
+              }
+            : {})
+        };
         if (!canManage) return basic;
         const saved = r.snapshot as unknown as ReturnType<typeof snapshot>;
         return {
@@ -129,7 +170,7 @@ export function roster(userId: string, eventId: string, query: unknown): Promise
                 email: saved.email,
                 company: saved.company
               },
-          ...(manager ? { attendeeId: r.attendeeId } : {})
+          attendeeId: r.attendeeId
         };
       })
     };
@@ -160,7 +201,16 @@ export function changeRegistration(
       });
       if (!row) return missing();
       if (row.cancelledAt) conflict('This registration has already been cancelled.');
-      await tx.attendeeRegistration.update({ where: { id }, data: { cancelledAt: new Date() } });
+      const now = new Date();
+      await tx.attendeeRegistration.update({ where: { id }, data: { cancelledAt: now } });
+      await tx.ticketIssuance.updateMany({
+        where: { registrationId: id, state: 'ISSUED' },
+        data: { state: 'VOIDED', reason: 'Registration cancelled', decidedAt: now }
+      });
+      await tx.ticketIssuance.updateMany({
+        where: { eventId, attendeeId: row.attendeeId, state: 'PENDING' },
+        data: { state: 'STALE', reason: 'Registration cancelled', decidedAt: now }
+      });
       await log(
         tx,
         actor,
@@ -197,5 +247,54 @@ export function changeRegistration(
       });
     }
     return register(tx, actor, eventId, attendee, data.source, data.answers);
+  });
+}
+
+const submission = registerInput
+  .pick({ source: true, answers: true })
+  .extend(fields.pick({ firstName: true, lastName: true, email: true }).shape);
+/**
+ * Registers whoever submitted a form, reusing their profile when the email is known. The
+ * registration keeps only what was sent, so a caller limited to one event learns nothing about
+ * a person from another.
+ */
+export function registerSubmission(userId: string, eventId: string, body: unknown) {
+  const { source, answers, ...details } = input(submission, body);
+  const key = emailKey(details.email);
+  return workspaceTransaction(async (tx) => {
+    const { canManage, actor } = await access(tx, userId, eventId);
+    if (!canManage) throw new OperationError(403);
+    const create = {
+      ...details,
+      organizationId,
+      emailKey: key,
+      source,
+      tags: [],
+      socials: []
+    };
+    const attendee =
+      (await tx.attendee.findFirst({ where: { ...active, emailKey: key } })) ??
+      (await tx.attendee.create({
+        data: {
+          ...create,
+          entries: { create: entry(actor, 'Created during registration') }
+        }
+      }));
+    return register(tx, actor, eventId, attendee, source, answers, {
+      ...snapshot(attendee),
+      ...details,
+      phone: '',
+      country: '',
+      state: '',
+      city: '',
+      company: '',
+      companyId: null,
+      jobTitle: '',
+      industry: '',
+      socials: [],
+      tags: [],
+      consent: false,
+      source
+    });
   });
 }

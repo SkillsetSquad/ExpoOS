@@ -3,12 +3,24 @@ import { z } from 'zod';
 import { requireCompanyEventAccess } from '@/features/companies/access';
 import { audit, type Transaction } from '@/features/workspace/data';
 import { input, recordId } from '@/features/workspace/validation';
+import { apiPrincipal } from '@/server/api-principal';
 import { OperationError } from '@/server/entrypoint-policy';
 
 export async function salesContext(tx: Transaction, userId: string, eventId: string) {
   const { member, manager, event } = await requireCompanyEventAccess(tx, userId, eventId);
   const actor = member.user;
-  return { tx, userId, eventId, member, manager, actor, currency: event.currency };
+  const key = apiPrincipal(userId);
+  return {
+    tx,
+    userId,
+    eventId,
+    member,
+    manager,
+    actor,
+    currency: event.currency,
+    /** Confirming or releasing a package: owners, admins and keys that may write sponsorship. */
+    settles: manager && (key?.agreements ?? true)
+  };
 }
 export type Context = Awaited<ReturnType<typeof salesContext>>;
 export function invalid(message: string): never {

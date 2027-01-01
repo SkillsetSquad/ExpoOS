@@ -96,23 +96,27 @@ function events(tx: Transaction) {
     orderBy: { name: 'asc' }
   });
 }
-export function listAttendees(userId: string, query: unknown): Promise<Directory> {
+export function listAttendees(
+  userId: string,
+  query: unknown,
+  /** The dashboard's filter choices. They scan every profile, so a caller without them skips it. */
+  filters = true
+): Promise<Directory> {
   return workspaceSnapshot(async (tx) => {
     await requireManager(tx, userId);
     const args = directoryQuery(query);
     const rows = await tx.attendee.findMany({ ...args, take: 25, include: includePerson });
-    const sources = await tx.attendee.groupBy({ by: ['source'], where: active });
-    const registrations = await tx.attendeeRegistration.groupBy({
-      by: ['source'],
-      where: { attendee: active }
-    });
+    const sources = filters ? await tx.attendee.groupBy({ by: ['source'], where: active }) : [];
+    const registrations = filters
+      ? await tx.attendeeRegistration.groupBy({ by: ['source'], where: { attendee: active } })
+      : [];
     return {
       sources: [
         ...new Set([...sources, ...registrations].map((r) => r.source.toLowerCase()))
       ].toSorted(),
       items: rows.map(person),
       total: await tx.attendee.count({ where: args.where }),
-      events: await events(tx)
+      events: filters ? await events(tx) : []
     };
   });
 }
@@ -363,6 +367,43 @@ export function mergeAttendees(userId: string, body: unknown) {
         verifiedAt: source.verifiedAt,
         revision: { increment: 1 }
       }
+    });
+    const pending = await tx.ticketIssuance.findMany({
+      where: { attendeeId: { in: [keepId, dropId] }, state: 'PENDING' },
+      select: { id: true, attendeeId: true, eventId: true, credentialId: true }
+    });
+    const activeTicketEvents = new Set(
+      (
+        await tx.ticketIssuance.findMany({
+          where: { attendeeId: { in: [keepId, dropId] }, state: 'ISSUED' },
+          select: { eventId: true }
+        })
+      ).map((ticket) => ticket.eventId)
+    );
+    const keptPendingEvents = new Set(
+      pending.filter((row) => row.attendeeId === keepId).map((row) => row.eventId)
+    );
+    const staleRequests = pending
+      .filter((row) =>
+        row.attendeeId === dropId
+          ? Boolean(row.credentialId) ||
+            keptPendingEvents.has(row.eventId) ||
+            activeTicketEvents.has(row.eventId)
+          : activeTicketEvents.has(row.eventId)
+      )
+      .map((row) => row.id);
+    if (staleRequests.length)
+      await tx.ticketIssuance.updateMany({
+        where: { id: { in: staleRequests } },
+        data: { state: 'STALE', reason: 'Attendee profile merged', decidedAt: new Date() }
+      });
+    await tx.ticketCredential.updateMany({
+      where: { attendeeId: dropId, revokedAt: null },
+      data: { revokedAt: new Date() }
+    });
+    await tx.ticketIssuance.updateMany({
+      where: { attendeeId: dropId },
+      data: { attendeeId: keepId }
     });
     await tx.attendeeRegistration.updateMany({
       where: { attendeeId: dropId },

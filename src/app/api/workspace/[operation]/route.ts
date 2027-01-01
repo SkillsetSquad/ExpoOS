@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createApiKey, revokeApiKey } from '@/features/api/keys';
 import { defineRoute } from '@/server/entrypoints';
 import { CookieResult, OperationError } from '@/server/entrypoint-policy';
 import {
@@ -44,6 +45,10 @@ export const POST = defineRoute('signed-in', async ({ params, body, request }, i
       await changeMembership(userId, id, revision);
       return { removed: true };
     }
+    case 'create-api-key':
+      return createApiKey(userId, body);
+    case 'revoke-api-key':
+      return revokeApiKey(userId, input(withId, body).id);
     case 'accept-invitation':
       await acceptInvitation(userId, tokenFromRequest(request!));
       return new CookieResult({ accepted: true }, invitationCookie('', 0));

@@ -8,15 +8,15 @@ datasource db {
 }
 
 model User {
-  id               String              @id
+  id               String       @id
   name             String
-  email            String              @unique
-  emailVerified    Boolean             @default(false)
-  disabled         Boolean             @default(false)
+  email            String       @unique
+  emailVerified    Boolean      @default(false)
+  disabled         Boolean      @default(false)
   image            String?
-  createdAt        DateTime            @default(now())
-  updatedAt        DateTime            @updatedAt
-  twoFactorEnabled Boolean             @default(false)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+  twoFactorEnabled Boolean      @default(false)
   accounts         Account[]
   sessions         Session[]
   twoFactors       TwoFactor[]
@@ -24,15 +24,15 @@ model User {
 }
 
 model Session {
-  id          String      @id
-  token       String      @unique
-  expiresAt   DateTime
-  createdAt   DateTime    @default(now())
-  updatedAt   DateTime    @updatedAt
-  ipAddress   String?
-  userAgent   String?
-  userId      String
-  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id        String   @id
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
 }
@@ -119,6 +119,7 @@ model Organization {
   audit       AuditEntry[]
   companies   Company[]
   attendees   Attendee[]
+  apiKeys     ApiKey[]
 }
 
 enum EventStatus {
@@ -140,36 +141,41 @@ model EventImage {
 }
 
 model Event {
-  salesVersion Int @default(0)
-  stages SalesStage[]
-  reasons SalesLostReason[]
-  id                 String      @id @default(cuid())
-  slug               String      @unique
-  status             EventStatus @default(DRAFT)
-  everPublished      Boolean     @default(false)
-  revision           Int         @default(0)
+  salesVersion       Int                    @default(0)
+  stages             SalesStage[]
+  reasons            SalesLostReason[]
+  id                 String                 @id @default(cuid())
+  slug               String                 @unique
+  status             EventStatus            @default(DRAFT)
+  everPublished      Boolean                @default(false)
+  revision           Int                    @default(0)
   country            String?
   city               String?
   venue              String?
   expectedAttendance Int?
-  revenueTarget      Decimal?    @db.Decimal(18,3)
-  expenseBudget      Decimal?    @db.Decimal(18,3)
+  ticketCapacity     Int?
+  revenueTarget      Decimal?               @db.Decimal(18, 3)
+  expenseBudget      Decimal?               @db.Decimal(18, 3)
   managerId          String?
-  manager            Membership? @relation(fields: [managerId], references: [id], onDelete: SetNull)
+  manager            Membership?            @relation(fields: [managerId], references: [id], onDelete: SetNull)
   images             EventImage[]
-  organizationId Int
-  organization   Organization  @relation(fields: [organizationId], references: [id])
-  name           String
-  startDate      DateTime?     @db.Date
-  endDate        DateTime?     @db.Date
-  currency       String
-  timezone       String
-  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
-  staff          EventGrant[]
-  inviteGrants   InviteGrant[]
-  companies      CompanyEvent[]
-  packages       SponsorshipPackage[]
-  registrations AttendeeRegistration[]
+  organizationId     Int
+  organization       Organization           @relation(fields: [organizationId], references: [id])
+  name               String
+  startDate          DateTime?              @db.Date
+  endDate            DateTime?              @db.Date
+  currency           String
+  timezone           String
+  createdAt          DateTime               @default(now()) @db.Timestamptz(3)
+  staff              EventGrant[]
+  inviteGrants       InviteGrant[]
+  companies          CompanyEvent[]
+  packages           SponsorshipPackage[]
+  registrations      AttendeeRegistration[]
+  ticketCategories   TicketCategory[]
+  ticketTypes        TicketType[]
+  ticketCredentials  TicketCredential[]
+  ticketIssuances    TicketIssuance[]
 
   @@index([managerId])
   @@index([organizationId, createdAt, id])
@@ -213,15 +219,15 @@ model Invitation {
   email          String
   role           WorkspaceRole
   tokenDigest    String         @unique
-  expiresAt      DateTime @db.Timestamptz(3)
+  expiresAt      DateTime       @db.Timestamptz(3)
   createdAt      DateTime       @default(now()) @db.Timestamptz(3)
   delivery       InviteDelivery @default(SENDING)
   attemptedAt    DateTime       @default(now()) @db.Timestamptz(3)
   invitedById    String?
   lastIssuedById String?
-  acceptedAt     DateTime? @db.Timestamptz(3)
+  acceptedAt     DateTime?      @db.Timestamptz(3)
   acceptedById   String?
-  revokedAt      DateTime? @db.Timestamptz(3)
+  revokedAt      DateTime?      @db.Timestamptz(3)
   grants         InviteGrant[]
 
   @@index([organizationId, createdAt])
@@ -250,7 +256,7 @@ model AuditEntry {
   targetLabel      String?
   eventId          String?
   details          Json?
-  affectedEventIds String[] @default([])
+  affectedEventIds String[]     @default([])
 
   @@index([organizationId, createdAt, id])
   @@index([organizationId, action, createdAt, id])
@@ -302,7 +308,7 @@ model Company {
   contacts          CompanyContact[]
   events            CompanyEvent[]
   interactions      CompanyInteraction[]
-  attendees Attendee[]
+  attendees         Attendee[]
 
   @@index([organizationId, normalizedName, id])
   @@index([organizationId, websiteDomain])
@@ -316,7 +322,7 @@ model CompanyLogo {
 }
 
 model CompanyContact {
-  deals SalesDeal[]
+  deals        SalesDeal[]
   id           String                @id @default(cuid())
   companyId    String
   company      Company               @relation(fields: [companyId], references: [id])
@@ -334,17 +340,17 @@ model CompanyContact {
 }
 
 model CompanyEvent {
-  deals SalesDeal[]
+  deals        SalesDeal[]
   companyId    String
   eventId      String
-  company      Company               @relation(fields: [companyId], references: [id])
-  event        Event                 @relation(fields: [eventId], references: [id])
+  company      Company                 @relation(fields: [companyId], references: [id])
+  event        Event                   @relation(fields: [eventId], references: [id])
   role         CompanyEventRole
   contacts     CompanyEventContact[]
   interactions CompanyInteraction[]
   payments     SponsorshipPayment[]
   assignments  SponsorshipAssignment[]
-  revision     Int                   @default(0)
+  revision     Int                     @default(0)
 
   @@id([companyId, eventId])
   @@index([eventId, companyId])
@@ -363,19 +369,19 @@ model CompanyEventContact {
 
 model CompanyInteraction {
   salesActivity SalesActivity?
-  id         String                    @id @default(cuid())
-  companyId  String
-  company    Company                   @relation(fields: [companyId], references: [id])
-  eventId    String?
-  link       CompanyEvent?             @relation(fields: [companyId, eventId], references: [companyId, eventId], onDelete: Restrict)
-  contactId  String?
-  contact    CompanyContact?           @relation(fields: [companyId, contactId], references: [companyId, id], onDelete: Restrict)
-  channel    CompanyInteractionChannel
-  summary    String
-  occurredAt DateTime                  @db.Timestamptz(3)
-  createdAt  DateTime                  @default(now()) @db.Timestamptz(3)
-  authorId   String
-  authorName String
+  id            String                    @id @default(cuid())
+  companyId     String
+  company       Company                   @relation(fields: [companyId], references: [id])
+  eventId       String?
+  link          CompanyEvent?             @relation(fields: [companyId, eventId], references: [companyId, eventId], onDelete: Restrict)
+  contactId     String?
+  contact       CompanyContact?           @relation(fields: [companyId, contactId], references: [companyId, id], onDelete: Restrict)
+  channel       CompanyInteractionChannel
+  summary       String
+  occurredAt    DateTime                  @db.Timestamptz(3)
+  createdAt     DateTime                  @default(now()) @db.Timestamptz(3)
+  authorId      String
+  authorName    String
 
   @@index([companyId, occurredAt, id])
   @@index([companyId, eventId, occurredAt, id])
@@ -439,7 +445,7 @@ model SponsorshipLine {
 }
 
 model SponsorshipAssignment {
-  proposal SalesProposal?
+  proposal        SalesProposal?
   id              String                @id @default(cuid())
   eventId         String
   companyId       String
@@ -532,9 +538,9 @@ enum SalesOutcome {
 }
 
 model SalesStage {
-  id       String @id @default(cuid())
+  id       String       @id @default(cuid())
   eventId  String
-  event    Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  event    Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
   name     String
   position Int
   outcome  SalesOutcome @default(OPEN)
@@ -546,7 +552,7 @@ model SalesStage {
 model SalesLostReason {
   id       String @id @default(cuid())
   eventId  String
-  event    Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  event    Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
   name     String
   position Int
 
@@ -554,70 +560,70 @@ model SalesLostReason {
 }
 
 model SalesDeal {
-  id              String @id @default(cuid())
-  requestId       String @db.Uuid
-  requestPayload  String?
-  eventId         String
-  companyId       String
-  companyEvent    CompanyEvent @relation(fields: [companyId, eventId], references: [companyId, eventId])
-  name            String
-  contactId       String?
-  contact         CompanyContact? @relation(fields: [companyId, contactId], references: [companyId, id], onDelete: Restrict)
-  salespersonId   String?
-  salesperson     Membership? @relation(fields: [salespersonId], references: [id], onDelete: Restrict)
-  stageId         String
-  stage           SalesStage @relation(fields: [eventId, stageId], references: [eventId, id])
-  currency        String @db.VarChar(3)
-  value           Decimal @db.Decimal(24,3)
-  expectedClose   DateTime? @db.Date
-  closedAt        DateTime? @db.Timestamptz(3)
-  lostReason      String?
-  revision        Int @default(0)
-  createdAt       DateTime @default(now()) @db.Timestamptz(3)
-  proposal        SalesProposal?
-  followUps       SalesFollowUp[]
-  activity        SalesActivity[]
-  attachments     SalesAttachment[]
+  id             String            @id @default(cuid())
+  requestId      String            @db.Uuid
+  requestPayload String?
+  eventId        String
+  companyId      String
+  companyEvent   CompanyEvent      @relation(fields: [companyId, eventId], references: [companyId, eventId])
+  name           String
+  contactId      String?
+  contact        CompanyContact?   @relation(fields: [companyId, contactId], references: [companyId, id], onDelete: Restrict)
+  salespersonId  String?
+  salesperson    Membership?       @relation(fields: [salespersonId], references: [id], onDelete: Restrict)
+  stageId        String
+  stage          SalesStage        @relation(fields: [eventId, stageId], references: [eventId, id])
+  currency       String            @db.VarChar(3)
+  value          Decimal           @db.Decimal(24, 3)
+  expectedClose  DateTime?         @db.Date
+  closedAt       DateTime?         @db.Timestamptz(3)
+  lostReason     String?
+  revision       Int               @default(0)
+  createdAt      DateTime          @default(now()) @db.Timestamptz(3)
+  proposal       SalesProposal?
+  followUps      SalesFollowUp[]
+  activity       SalesActivity[]
+  attachments    SalesAttachment[]
 
   @@unique([eventId, requestId])
   @@index([eventId, stageId])
-  @@index([companyId,eventId])
+  @@index([companyId, eventId])
 }
 
 model SalesProposal {
-  dealId       String @id
-  deal         SalesDeal @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  dealId       String                 @id
+  deal         SalesDeal              @relation(fields: [dealId], references: [id], onDelete: Cascade)
   packageId    String
   revision     Int
   name         String
-  price        Decimal @db.Decimal(18,3)
+  price        Decimal                @db.Decimal(18, 3)
   units        Int
-  unitPrice    Decimal @db.Decimal(18,3)
-  assignmentId String? @unique
+  unitPrice    Decimal                @db.Decimal(18, 3)
+  assignmentId String?                @unique
   assignment   SponsorshipAssignment? @relation(fields: [assignmentId], references: [id])
 }
 
 model SalesFollowUp {
-  id       String @id @default(cuid())
-  dealId   String
-  deal     SalesDeal @relation(fields: [dealId], references: [id], onDelete: Cascade)
-  dueAt    DateTime @db.Timestamptz(3)
-  endedAt  DateTime? @db.Timestamptz(3)
-  result   String?
+  id      String    @id @default(cuid())
+  dealId  String
+  deal    SalesDeal @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  dueAt   DateTime  @db.Timestamptz(3)
+  endedAt DateTime? @db.Timestamptz(3)
+  result  String?
 
   @@index([dealId, endedAt])
 }
 
 model SalesActivity {
-  id            String @id @default(cuid())
+  id            String              @id @default(cuid())
   dealId        String
-  deal          SalesDeal @relation(fields: [dealId], references: [id], onDelete: Cascade)
-  at            DateTime @default(now()) @db.Timestamptz(3)
+  deal          SalesDeal           @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  at            DateTime            @default(now()) @db.Timestamptz(3)
   author        String
   authorId      String
   text          String
-  requestId     String? @db.Uuid
-  interactionId String? @unique
+  requestId     String?             @db.Uuid
+  interactionId String?             @unique
   interaction   CompanyInteraction? @relation(fields: [interactionId], references: [id])
 
   @@unique([dealId, requestId])
@@ -625,13 +631,13 @@ model SalesActivity {
 }
 
 model SalesAttachment {
-  id        String @id @default(cuid())
+  id        String    @id @default(cuid())
   dealId    String
   deal      SalesDeal @relation(fields: [dealId], references: [id], onDelete: Cascade)
   name      String
   mime      String
   data      Bytes
-  requestId String @db.Uuid
+  requestId String    @db.Uuid
 
   @@unique([dealId, requestId])
 }
@@ -668,6 +674,9 @@ model Attendee {
   mergedInto     Attendee?              @relation("Merged", fields: [mergedIntoId], references: [id])
   mergedFrom     Attendee[]             @relation("Merged")
 
+  ticketCredentials TicketCredential[]
+  ticketIssuances   TicketIssuance[]
+
   @@index([organizationId, firstName, lastName, id])
   @@index([organizationId, phone])
   @@index([mergedIntoId])
@@ -680,16 +689,17 @@ model AttendeePhoto {
 }
 
 model AttendeeRegistration {
-  id           String    @id @default(cuid())
+  id           String           @id @default(cuid())
   attendeeId   String
-  attendee     Attendee  @relation(fields: [attendeeId], references: [id])
+  attendee     Attendee         @relation(fields: [attendeeId], references: [id])
   eventId      String
-  event        Event     @relation(fields: [eventId], references: [id])
+  event        Event            @relation(fields: [eventId], references: [id])
   source       String
   snapshot     Json
   answers      Json
-  registeredAt DateTime  @default(now()) @db.Timestamptz(3)
-  cancelledAt  DateTime? @db.Timestamptz(3)
+  registeredAt DateTime         @default(now()) @db.Timestamptz(3)
+  cancelledAt  DateTime?        @db.Timestamptz(3)
+  tickets      TicketIssuance[]
 
   @@index([attendeeId, registeredAt])
   @@index([eventId, registeredAt])
@@ -707,4 +717,161 @@ model AttendeeEntry {
   at         DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([attendeeId, at])
+}
+
+/// A secret that lets another system call /api/v1. Only its digest is stored.
+model ApiKey {
+  id             String       @id @default(cuid())
+  organizationId Int
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  name           String
+  /// The first characters of the key, to tell keys apart once the secret is gone.
+  prefix         String
+  tokenDigest    String       @unique
+  scopes         String[]
+  /// Explicit, so an empty event list can never widen a key to every event.
+  allEvents      Boolean      @default(false)
+  eventIds       String[]     @default([])
+  createdById    String
+  createdByName  String
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  lastUsedAt     DateTime?    @db.Timestamptz(3)
+  revokedAt      DateTime?    @db.Timestamptz(3)
+
+  @@index([organizationId, createdAt])
+}
+
+enum TicketPricing {
+  FREE
+  PAID
+}
+
+enum TicketTaxMode {
+  NONE
+  INCLUSIVE
+  EXCLUSIVE
+}
+
+enum TicketVisibility {
+  PUBLIC
+  HIDDEN
+  INVITE_ONLY
+  ACCESS_CODE
+  INTERNAL
+}
+
+enum TicketControl {
+  DRAFT
+  OPEN
+  PAUSED
+  ARCHIVED
+}
+
+enum TicketIssuanceState {
+  PENDING
+  ISSUED
+  DECLINED
+  STALE
+  VOIDED
+}
+
+model TicketCategory {
+  id       String       @id @default(cuid())
+  eventId  String
+  event    Event        @relation(fields: [eventId], references: [id])
+  name     String
+  position Int
+  types    TicketType[]
+
+  @@index([eventId, position])
+}
+
+model TicketType {
+  id                 String             @id @default(cuid())
+  eventId            String
+  event              Event              @relation(fields: [eventId], references: [id])
+  categoryId         String?
+  category           TicketCategory?    @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  name               String
+  description        String
+  colour             String
+  pricing            TicketPricing
+  price              Decimal            @db.Decimal(18, 3)
+  currency           String
+  taxMode            TicketTaxMode
+  taxLabel           String
+  taxRate            Decimal            @db.Decimal(6, 3)
+  inventory          Int
+  minPurchase        Int
+  maxPurchase        Int
+  maxPerAttendee     Int
+  salesStart         DateTime?          @db.Timestamptz(3)
+  salesEnd           DateTime?          @db.Timestamptz(3)
+  validFrom          DateTime?          @db.Date
+  validThrough       DateTime?          @db.Date
+  benefits           String
+  terms              String
+  cancellationPolicy String
+  approvalRequired   Boolean
+  transferEligible   Boolean
+  waitlistEligible   Boolean
+  visibility         TicketVisibility
+  control            TicketControl
+  revision           Int                @default(0)
+  requestId          String
+  createPayload      Json?
+  createdAt          DateTime           @default(now()) @db.Timestamptz(3)
+  credentials        TicketCredential[]
+  issuances          TicketIssuance[]
+
+  @@unique([eventId, requestId])
+  @@index([eventId, createdAt, id])
+  @@index([categoryId])
+}
+
+model TicketCredential {
+  id         String           @id @default(cuid())
+  eventId    String
+  event      Event            @relation(fields: [eventId], references: [id])
+  ticketId   String
+  ticket     TicketType       @relation(fields: [ticketId], references: [id])
+  visibility TicketVisibility
+  digest     String           @unique
+  attendeeId String?
+  attendee   Attendee?        @relation(fields: [attendeeId], references: [id])
+  expiresAt  DateTime?        @db.Timestamptz(3)
+  revokedAt  DateTime?        @db.Timestamptz(3)
+  createdAt  DateTime         @default(now()) @db.Timestamptz(3)
+  issuances  TicketIssuance[]
+
+  @@index([eventId, ticketId, revokedAt])
+  @@index([attendeeId])
+}
+
+model TicketIssuance {
+  id             String                @id @default(cuid())
+  eventId        String
+  event          Event                 @relation(fields: [eventId], references: [id])
+  ticketId       String
+  ticket         TicketType            @relation(fields: [ticketId], references: [id])
+  attendeeId     String
+  attendee       Attendee              @relation(fields: [attendeeId], references: [id])
+  registrationId String?
+  registration   AttendeeRegistration? @relation(fields: [registrationId], references: [id])
+  credentialId   String?
+  credential     TicketCredential?     @relation(fields: [credentialId], references: [id])
+  state          TicketIssuanceState
+  requestId      String
+  code           String?               @unique
+  snapshot       Json?
+  complimentary  Boolean               @default(false)
+  reason         String?
+  createdAt      DateTime              @default(now()) @db.Timestamptz(3)
+  decidedAt      DateTime?             @db.Timestamptz(3)
+
+  @@unique([eventId, requestId])
+  @@index([ticketId, state])
+  @@index([registrationId, state])
+  @@index([eventId, state, createdAt])
+  @@index([attendeeId])
 }

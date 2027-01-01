@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { revokeApiKeysCreatedBy } from '@/features/api/keys';
 import { OperationError } from '@/server/entrypoint-policy';
 import {
   allEventIds,
@@ -111,6 +112,7 @@ export function changeMembership(userId: string, id: string, revision: number, b
         select: { id: true, email: true }
       });
       await revokeInvitations(tx, sent, manager.user);
+      await revokeApiKeysCreatedBy(tx, member.userId, manager.user);
     }
   });
 }

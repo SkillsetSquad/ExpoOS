@@ -15,6 +15,7 @@ const areaTitles: Record<EventArea, string> = {
   leads: 'Sales CRM',
   companies: 'Companies',
   attendees: 'Event attendees',
+  tickets: 'Tickets',
   deliverables: 'Deliverables',
   'check-in': 'Check-in'
 };

@@ -43,6 +43,6 @@ export function salesOperation(
 }
 
 /** For server-rendered pages; the same access check as the API. */
-export function salesPipeline(userId: string, eventId: string) {
-  return salesOperation(userId, eventId, 'pipeline', {}, false) as Promise<Pipeline>;
+export function salesPipeline(userId: string, eventId: string, dealId?: string) {
+  return salesOperation(userId, eventId, 'pipeline', dealId, false) as Promise<Pipeline>;
 }

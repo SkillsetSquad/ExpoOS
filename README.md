@@ -22,11 +22,19 @@ ExpoOS is in early development. Here’s what works today.
 - One organization per installation with multiple events, currency and timezone defaults, and an activity log
 - Team invitations and event-specific permissions for Sales and Check-in staff
 - Event profiles with a logo and banner, and a public read-only API for your event website
+- An integration API with revocable keys, limited to the events and permissions you choose, with a built-in reference
 - A company directory shared across events, with contacts and interaction history
 - Event Sales CRM with customizable deal stages, Kanban and list views, follow-ups and private attachments
 - Sponsorship packages, proposals and inventory, with separate payment and refund records
 - Sponsor deliverables with assignees, deadlines, private evidence files and approvals
+- Event ticket categories and types, staff issuance, approval queues, and public ticket discovery
 - A protected dashboard with a collapsible sidebar, command search, and light, dark, and system themes
+
+### Working with tickets
+
+Open **Tickets** in an event to configure types, pricing, sales windows, visibility and inventory. Add a hard event capacity if registrations need a shared limit. The cap counts existing active registrations and every pass type. Staff attach one active ticket to each named attendee, and cancelling a registration releases the ticket and seat.
+
+Published and live events have a catalogue at `/events/{slug}/tickets` and a public JSON list at `GET /api/public/events/{slug}/tickets`. Share private links and access codes from **Credentials**. Ticket discovery displays availability and terms. Staff handle issuance, including complimentary issuance of paid ticket types. Attendee checkout and payments are deferred.
 
 ### Working with deals
 
@@ -92,6 +100,17 @@ Choose a logo and banner while creating an event. The editor previews them immed
 Publish an event with both dates set to expose its profile. The first Published or Live save locks the slug permanently. External websites can read `GET /api/public/events/{slug}` without a login. The JSON includes name, slug, status, country, city, venue, startDate, endDate, timezone, currency, logoUrl and bannerUrl. Dates use YYYY-MM-DD; both can be null on visible Completed or Cancelled profiles. Missing images return null URLs. Attendance goals, financial targets and staff information stay private.
 
 Draft and Planning return 404 for both the profile and its images. Completed and Cancelled remain visible only for previously published or live events. The API permits cross-origin reads and requests no caching. A website consuming the API should handle missing or withdrawn events.
+
+### Connect other systems
+
+Owners and admins create keys under **API** in the dashboard. Each key works for all events or only the ones you select, with read or write permission per area. The key is shown once. Your server sends it with each request.
+
+```sh
+curl "http://localhost:3521/api/v1/me" \
+  -H "Authorization: Bearer $EXPOOS_API_KEY"
+```
+
+**API → Reference** lists every endpoint with its parameters, an example request and the response. The same list is available as `GET /api/v1/openapi.json`. Keys limited to some events cannot read the shared company and attendee directories, the team or the activity log. A key is revoked when the person who created it is no longer an admin. Each key allows 600 requests a minute. Keys are for servers: never put one in a web page or mobile app.
 
 ### Email and production settings
 

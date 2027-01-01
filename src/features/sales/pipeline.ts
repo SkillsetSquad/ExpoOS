@@ -4,7 +4,8 @@ import { input, recordId } from '@/features/workspace/validation';
 import { conflict, invalid, label, peopleWhere, requireAdmin, type Context } from './context';
 import type { Pipeline } from './api';
 
-export async function pipeline(ctx: Context): Promise<Pipeline> {
+/** With a deal ID, only that deal is loaded. The dashboard passes none. */
+export async function pipeline(ctx: Context, only?: unknown): Promise<Pipeline> {
   const { tx, eventId, manager, member, currency } = ctx;
   const { timezone, salesVersion, stages, reasons } = await tx.event.findUniqueOrThrow({
     where: { id: eventId },
@@ -21,7 +22,7 @@ export async function pipeline(ctx: Context): Promise<Pipeline> {
     orderBy: { user: { name: 'asc' } }
   });
   const rows = await tx.salesDeal.findMany({
-    where: { eventId },
+    where: { eventId, ...(typeof only === 'string' ? { id: only } : {}) },
     orderBy: { createdAt: 'desc' },
     include: {
       companyEvent: { select: { company: { select: { name: true } } } },

@@ -18,12 +18,14 @@ function RosterRow({
   item,
   canManage,
   manager,
-  onCancel
+  onCancel,
+  eventId
 }: {
   item: RosterItem;
   canManage: boolean;
   manager: boolean;
   onCancel: () => void;
+  eventId: string;
 }) {
   const [expanded, setExpanded] = useState(false);
   const active = !item.cancelledAt;
@@ -35,6 +37,7 @@ function RosterRow({
             {item.firstName} {item.lastName}
           </p>
           <p className='text-muted-foreground text-xs'>{active ? 'Active' : 'Cancelled'}</p>
+          {item.ticket && <p className='text-muted-foreground text-sm'>{item.ticket.name}</p>}
         </div>
         <div className='flex items-center gap-1'>
           {canManage && (
@@ -46,6 +49,14 @@ function RosterRow({
             <button type='button' className={action + ' text-destructive'} onClick={onCancel}>
               Cancel
             </button>
+          )}
+          {canManage && active && !item.ticket && item.attendeeId && (
+            <Link
+              className='text-primary flex min-h-11 items-center px-2 text-xs underline'
+              href={'/admin/dashboard/events/' + eventId + '/tickets?attendee=' + item.attendeeId}
+            >
+              Issue ticket
+            </Link>
           )}
           {manager && item.attendeeId && (
             <Link
@@ -60,6 +71,11 @@ function RosterRow({
       {canManage && expanded && (
         <div className='text-muted-foreground mt-2 space-y-2 border-t pt-2 text-sm'>
           <p className='break-words'>{item.email}</p>
+          {item.ticket?.code && (
+            <p>
+              Ticket code <code className='break-all'>{item.ticket.code}</code>
+            </p>
+          )}
           <p>Source: {sourceLabel(item.source ?? '')}</p>
           {item.registeredAt && (
             <p>Registered: {new Date(item.registeredAt).toLocaleDateString()}</p>
@@ -183,6 +199,7 @@ export default function Roster({
           <RosterRow
             key={item.id}
             item={item}
+            eventId={eventId}
             canManage={canManage}
             manager={manager}
             onCancel={() => {

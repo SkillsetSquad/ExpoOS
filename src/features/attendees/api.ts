@@ -52,6 +52,7 @@ export type RosterItem = {
   lastName: string;
   cancelledAt: string | null;
   attendeeId?: string;
+  ticket?: { name: string; code?: string | null };
   email?: string;
   source?: string;
   registeredAt?: string;

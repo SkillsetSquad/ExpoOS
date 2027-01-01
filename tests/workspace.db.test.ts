@@ -1,3 +1,12 @@
+import {
+  ticketDashboard,
+  ticketList,
+  ticketPeople,
+  updateTickets
+} from '@/features/tickets/dashboard';
+import { verifyCredential } from '@/features/tickets/credentials';
+import { catalogue, unlockTicket } from '@/features/tickets/public';
+import type { TicketForm } from '@/features/tickets/api';
 import { readDirectory, saveAttendee, mergeAttendees, addNote } from '@/features/attendees/records';
 import { roster, changeRegistration } from '@/features/attendees/registrations';
 import { exportDirectory, importDirectory } from '@/features/attendees/transfer';
@@ -84,6 +93,7 @@ function database(name: string, run: (db: PrismaClient) => Promise<void>) {
 }
 
 const address = (id: string) => id + '@example.test';
+const ipRequest = (ip: string) => new Request('http://localhost', { headers: { 'x-real-ip': ip } });
 
 function createUser(db: PrismaClient, id: string, emailVerified = true) {
   return db.user.create({ data: { id, name: id, email: address(id), emailVerified } });
@@ -155,6 +165,70 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
   assert.deepEqual(failures, []);
 }
 
+async function ticketEvent(db: PrismaClient, slug = 'ticket-fair') {
+  return db.event.create({
+    data: {
+      name: 'Ticket Fair',
+      slug,
+      organizationId,
+      currency: 'INR',
+      timezone: 'Asia/Kolkata',
+      status: 'PUBLISHED',
+      everPublished: true,
+      expectedAttendance: 999,
+      startDate: new Date('2099-01-01'),
+      endDate: new Date('2099-01-02')
+    }
+  });
+}
+
+async function addTicket(eventId: string, changes: Partial<TicketForm> = {}) {
+  const base: TicketForm = {
+    categoryId: null,
+    name: 'General Admission',
+    description: 'Expo entry',
+    colour: '#0b686e',
+    pricing: 'FREE',
+    price: '0',
+    currency: 'INR',
+    taxMode: 'NONE',
+    taxLabel: '',
+    taxRate: '0',
+    inventory: 10,
+    minPurchase: 1,
+    maxPurchase: 10,
+    maxPerAttendee: 1,
+    salesStart: '',
+    salesEnd: '',
+    validFrom: '',
+    validThrough: '',
+    benefits: '',
+    terms: '',
+    cancellationPolicy: '',
+    approvalRequired: false,
+    transferEligible: false,
+    waitlistEligible: false,
+    visibility: 'PUBLIC',
+    control: 'OPEN'
+  };
+  const result = await updateTickets('owner', eventId, 'save', {
+    ...base,
+    ...changes,
+    timezone: 'Asia/Kolkata',
+    requestId: randomUUID()
+  });
+  assert.ok('id' in result && typeof result.id === 'string');
+  return result.id;
+}
+
+const newIssue = (ticketId: string, person: string) => ({
+  ticketId,
+  firstName: person,
+  email: address(person),
+  complimentary: false,
+  requestId: randomUUID()
+});
+
 (url ? describe : describe.skip)('workspace against PostgreSQL', () => {
   const saved = { ...process.env };
   const mail = createServer(async (request, response) => {
@@ -223,6 +297,577 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
     await changeRegistration('owner', event.id, 'register', { id, revision: 1 });
     assert.equal(await db.attendeeRegistration.count({ where: { attendeeId: id } }), 3);
   });
+  database(
+    'ticket types share the event cap, including legacy registrations and internal passes',
+    async (db) => {
+      await createOwner(db);
+      const event = await ticketEvent(db);
+      const legacy = await saveAttendee('owner', {
+        firstName: 'Legacy',
+        email: address('legacy'),
+        eventId: event.id
+      });
+      assert.ok('id' in legacy);
+      await updateTickets('owner', event.id, 'capacity', { capacity: 1 });
+      const extra = await saveAttendee('owner', {
+        firstName: 'Extra',
+        email: address('extra-roster')
+      });
+      assert.ok('id' in extra);
+      await assert.rejects(
+        changeRegistration('owner', event.id, 'register', { id: extra.id, revision: 0 }),
+        { status: 409 }
+      );
+      assert.equal(
+        await db.attendeeRegistration.count({ where: { eventId: event.id, cancelledAt: null } }),
+        1
+      );
+      const internal = await addTicket(event.id, { name: 'Staff pass', visibility: 'INTERNAL' });
+      const publicId = await addTicket(event.id);
+      assert.equal((await catalogue(event.slug))!.items[0].status, 'SOLD_OUT');
+      await assert.rejects(updateTickets('owner', event.id, 'issue', newIssue(publicId, 'extra')), {
+        status: 409
+      });
+      const issue = await updateTickets('owner', event.id, 'issue', {
+        ticketId: internal,
+        attendeeId: legacy.id,
+        complimentary: false,
+        requestId: randomUUID()
+      });
+      assert.ok('code' in issue && issue.code);
+      const registration = await db.attendeeRegistration.findFirstOrThrow({
+        where: { attendeeId: legacy.id }
+      });
+      await changeRegistration('owner', event.id, 'cancel', { registrationId: registration.id });
+      assert.equal(
+        await db.ticketIssuance.count({ where: { ticketId: internal, state: 'VOIDED' } }),
+        1
+      );
+      const attempts = await Promise.allSettled([
+        updateTickets('owner', event.id, 'issue', newIssue(publicId, 'first')),
+        updateTickets('owner', event.id, 'issue', newIssue(internal, 'second'))
+      ]);
+      assert.equal(attempts.filter((item) => item.status === 'fulfilled').length, 1);
+      assert.equal((await ticketDashboard('owner', event.id)).event.registered, 1);
+    }
+  );
+
+  database(
+    'ticket approvals reserve no stock and enforce paid confirmation and the final type slot',
+    async (db) => {
+      await createOwner(db);
+      const event = await ticketEvent(db);
+      const id = await addTicket(event.id, {
+        pricing: 'PAID',
+        price: '499',
+        inventory: 1,
+        approvalRequired: true
+      });
+      await assert.rejects(updateTickets('owner', event.id, 'issue', newIssue(id, 'unconfirmed')), {
+        status: 400
+      });
+      for (const person of ['one', 'two'])
+        await updateTickets('owner', event.id, 'issue', {
+          ...newIssue(id, person),
+          complimentary: true
+        });
+      const dashboard = await ticketDashboard('owner', event.id);
+      assert.equal(dashboard.event.registered, 0);
+      assert.equal(dashboard.tickets[0].issued, 0);
+      const requests = await ticketList('owner', event.id, { kind: 'requests' });
+      const approvals = await Promise.allSettled(
+        requests.items.map((row) =>
+          updateTickets('owner', event.id, 'decide', {
+            id: row.id,
+            approve: true,
+            complimentary: true
+          })
+        )
+      );
+      assert.equal(approvals.filter((item) => item.status === 'fulfilled').length, 1);
+      const issued = await db.ticketIssuance.findFirstOrThrow({ where: { state: 'ISSUED' } });
+      assert.equal(issued.complimentary, true);
+      assert.equal((issued.snapshot as TicketForm).price, '499');
+    }
+  );
+
+  database(
+    'ticket retries, cancellation, visibility and pricing changes preserve request safety',
+    async (db) => {
+      await createOwner(db);
+      const event = await ticketEvent(db);
+      const type = await addTicket(event.id, { approvalRequired: true, visibility: 'INVITE_ONLY' });
+      const person = await saveAttendee('owner', {
+        firstName: 'Request',
+        email: address('request')
+      });
+      assert.ok('id' in person);
+      const invite = await updateTickets('owner', event.id, 'credential', {
+        ticketId: type,
+        attendeeId: person.id
+      });
+      assert.ok('secret' in invite);
+      await updateTickets('owner', event.id, 'issue', {
+        ticketId: type,
+        attendeeId: person.id,
+        complimentary: true,
+        requestId: randomUUID(),
+        token: invite.secret
+      });
+      await changeRegistration('owner', event.id, 'register', { id: person.id, revision: 0 });
+      const registration = await db.attendeeRegistration.findFirstOrThrow({
+        where: { attendeeId: person.id }
+      });
+      await changeRegistration('owner', event.id, 'cancel', { registrationId: registration.id });
+      assert.equal((await db.ticketIssuance.findFirstOrThrow()).state, 'STALE');
+      await updateTickets('owner', event.id, 'issue', {
+        ticketId: type,
+        attendeeId: person.id,
+        complimentary: true,
+        requestId: randomUUID(),
+        token: invite.secret
+      });
+      const current = (await ticketDashboard('owner', event.id)).tickets.find(
+        (t) => t.id === type
+      )!;
+      await updateTickets('owner', event.id, 'save', {
+        ...current,
+        id: type,
+        revision: current.revision,
+        visibility: 'PUBLIC'
+      });
+      assert.equal(await db.ticketIssuance.count({ where: { state: 'PENDING' } }), 0);
+      await updateTickets('owner', event.id, 'issue', {
+        ticketId: type,
+        attendeeId: person.id,
+        complimentary: true,
+        requestId: randomUUID()
+      });
+      const pending = await db.ticketIssuance.findFirstOrThrow({ where: { state: 'PENDING' } });
+      const changed = (await ticketDashboard('owner', event.id)).tickets.find(
+        (t) => t.id === type
+      )!;
+      await updateTickets('owner', event.id, 'save', {
+        ...changed,
+        id: type,
+        revision: changed.revision,
+        pricing: 'PAID',
+        price: '100'
+      });
+      await assert.rejects(
+        updateTickets('owner', event.id, 'decide', { id: pending.id, approve: true }),
+        { status: 400 }
+      );
+      await updateTickets('owner', event.id, 'decide', {
+        id: pending.id,
+        approve: true,
+        complimentary: true
+      });
+      const base = (await ticketDashboard('owner', event.id)).tickets.find((t) => t.id === type)!;
+      const requestId = randomUUID();
+      const payload = {
+        ...base,
+        id: undefined,
+        revision: undefined,
+        requestId,
+        name: 'Retry',
+        price: '100.00'
+      };
+      const first = await updateTickets('owner', event.id, 'save', payload);
+      const retry = await updateTickets('owner', event.id, 'save', { ...payload, price: '100' });
+      assert.deepEqual(first, retry);
+      await assert.rejects(
+        updateTickets('owner', event.id, 'save', { ...payload, inventory: 99 }),
+        { status: 409 }
+      );
+      await assert.rejects(
+        updateTickets('owner', event.id, 'save', {
+          ...payload,
+          requestId: randomUUID(),
+          salesStart: '2098-01-01T09:00',
+          timezone: 'UTC'
+        }),
+        { status: 409 }
+      );
+      const privateType = await addTicket(event.id, { visibility: 'HIDDEN' });
+      await assert.rejects(
+        updateTickets('owner', event.id, 'credential', {
+          ticketId: privateType,
+          expiresAt: '2098-01-01T09:00',
+          timezone: 'UTC'
+        }),
+        { status: 409, message: 'The event timezone changed. Refresh the form before saving.' }
+      );
+      const credential = await updateTickets('owner', event.id, 'credential', {
+        ticketId: privateType,
+        expiresAt: '2098-01-01T09:00',
+        timezone: 'Asia/Kolkata'
+      });
+      assert.ok('secret' in credential);
+      const scheduled = {
+        ...payload,
+        requestId: randomUUID(),
+        salesStart: '2098-01-01T09:00',
+        timezone: 'Asia/Kolkata'
+      };
+      const savedScheduled = await updateTickets('owner', event.id, 'save', scheduled);
+      const taxable = {
+        ...payload,
+        requestId: randomUUID(),
+        taxMode: 'EXCLUSIVE',
+        taxLabel: 'Tax',
+        taxRate: '0'
+      };
+      const savedTaxable = await updateTickets('owner', event.id, 'save', taxable);
+      assert.deepEqual(
+        await updateTickets('owner', event.id, 'save', { ...taxable, taxRate: '0.00' }),
+        savedTaxable
+      );
+      await assert.rejects(updateTickets('owner', event.id, 'save', { ...taxable, taxRate: '' }), {
+        status: 409
+      });
+      await db.event.update({ where: { id: event.id }, data: { timezone: 'UTC' } });
+      assert.deepEqual(await updateTickets('owner', event.id, 'save', scheduled), savedScheduled);
+      await assert.rejects(
+        updateTickets('owner', event.id, 'save', { ...scheduled, requestId: randomUUID() }),
+        { status: 409, message: 'The event timezone changed. Refresh the form before saving.' }
+      );
+    }
+  );
+
+  database('pending approvals precede newer history at page boundaries', async (db) => {
+    await createOwner(db);
+    const event = await ticketEvent(db);
+    const type = await addTicket(event.id, { approvalRequired: true });
+    await updateTickets('owner', event.id, 'issue', newIssue(type, 'old-pending'));
+    for (const person of ['history-one', 'history-two']) {
+      await updateTickets('owner', event.id, 'issue', newIssue(type, person));
+      const row = await db.ticketIssuance.findFirstOrThrow({
+        where: { attendee: { email: address(person) } }
+      });
+      await updateTickets('owner', event.id, 'decide', {
+        id: row.id,
+        approve: false,
+        reason: 'No'
+      });
+    }
+    const page = await ticketList('owner', event.id, { kind: 'requests' }, 1);
+    assert.equal(page.items[0].status, 'pending');
+    assert.equal(page.total, 3);
+    const stale = await db.ticketIssuance.findFirstOrThrow({
+      where: { attendee: { email: address('history-two') } }
+    });
+    const declined = await db.ticketIssuance.findFirstOrThrow({
+      where: { attendee: { email: address('history-one') } }
+    });
+    await db.ticketIssuance.update({
+      where: { id: stale.id },
+      data: { state: 'STALE', createdAt: new Date('2027-01-02T00:00:00Z') }
+    });
+    await db.ticketIssuance.update({
+      where: { id: declined.id },
+      data: { createdAt: new Date('2027-01-01T00:00:00Z') }
+    });
+    const boundary = await ticketList('owner', event.id, { kind: 'requests', page: 1 }, 2);
+    const next = await ticketList('owner', event.id, { kind: 'requests', page: 2 }, 2);
+    assert.deepEqual(
+      boundary.items.map((row) => row.status),
+      ['pending', 'stale']
+    );
+    assert.deepEqual(
+      next.items.map((row) => row.status),
+      ['declined']
+    );
+  });
+
+  database(
+    'public catalogue, private credentials and organizer roles stay event scoped',
+    async (db) => {
+      await createOwner(db);
+      const event = await ticketEvent(db);
+      const other = await ticketEvent(db, 'different-ticket-fair');
+      const hidden = await addTicket(event.id, { name: 'Hidden', visibility: 'HIDDEN' });
+      const gated = await addTicket(event.id, { name: 'Code pass', visibility: 'ACCESS_CODE' });
+      const visible = await addTicket(event.id);
+      await addTicket(event.id, { name: 'Draft', control: 'DRAFT' });
+      assert.deepEqual(
+        (await catalogue(event.slug))!.items.map((item) => item.id),
+        [visible]
+      );
+      const link = await updateTickets('owner', event.id, 'credential', { ticketId: hidden });
+      const code = await updateTickets('owner', event.id, 'credential', { ticketId: gated });
+      assert.ok('secret' in link && 'secret' in code);
+      const list = await unlockTicket(event.slug, { token: link.secret }, undefined);
+      assert.equal(list.headers.get('Cache-Control'), 'no-store');
+      assert.equal((await list.json()).items[0].name, 'Hidden');
+      assert.equal((await unlockTicket(other.slug, { token: link.secret }, undefined)).status, 404);
+      assert.equal((await unlockTicket(event.slug, { token: code.secret }, undefined)).status, 404);
+      assert.equal((await unlockTicket(event.slug, { code: code.secret }, undefined)).status, 200);
+      const stored = await db.ticketCredential.findFirstOrThrow({ where: { ticketId: gated } });
+      await updateTickets('owner', event.id, 'revoke', { id: stored.id });
+      assert.equal((await unlockTicket(event.slug, { code: code.secret }, undefined)).status, 404);
+      await db.event.update({ where: { id: event.id }, data: { status: 'DRAFT' } });
+      assert.equal(await catalogue(event.slug), null);
+      assert.equal((await unlockTicket(event.slug, { token: link.secret }, undefined)).status, 404);
+      const memberId = await join(db, 'owner', 'ticket-staff', 'STAFF');
+      await changeMembership('owner', memberId, 0, {
+        role: 'STAFF',
+        grants: [{ eventId: event.id, permission: 'ATTENDEES' }]
+      });
+      assert.equal((await ticketDashboard('ticket-staff', event.id)).canIssue, true);
+      await assert.rejects(ticketDashboard('ticket-staff', other.id), { status: 404 });
+      await assert.rejects(updateTickets('ticket-staff', event.id, 'capacity', { capacity: 10 }), {
+        status: 403
+      });
+    }
+  );
+
+  database('ticket permissions, pagination and saved issuance names', async (db) => {
+    await createOwner(db);
+    const event = await ticketEvent(db);
+    const manager = await join(db, 'owner', 'ticket-manager', 'STAFF');
+    await db.event.update({ where: { id: event.id }, data: { managerId: manager } });
+    const type = await addTicket(event.id);
+    await updateTickets('owner', event.id, 'issue', {
+      ...newIssue(type, 'jane'),
+      firstName: 'Jane',
+      lastName: 'Doe'
+    });
+    const issued = await db.ticketIssuance.findFirstOrThrow({
+      where: { eventId: event.id, state: 'ISSUED' }
+    });
+    const managerView = await ticketDashboard('ticket-manager', event.id);
+    assert.equal(managerView.canConfigure, true);
+    const invited = await saveAttendee('owner', {
+      firstName: 'Private',
+      email: address('private')
+    });
+    assert.ok('id' in invited);
+    const privateType = await addTicket(event.id, { visibility: 'INVITE_ONLY' });
+    await updateTickets('owner', event.id, 'credential', {
+      ticketId: privateType,
+      attendeeId: invited.id
+    });
+    const privateCredential = await db.ticketCredential.findFirstOrThrow({
+      where: { ticketId: privateType }
+    });
+    const restrictedView = await ticketDashboard('ticket-manager', event.id);
+    assert.deepEqual(
+      restrictedView.tickets.find((ticket) => ticket.id === privateType)?.credentials,
+      []
+    );
+    await assert.rejects(
+      updateTickets('ticket-manager', event.id, 'credential', {
+        ticketId: privateType,
+        attendeeId: invited.id
+      }),
+      { status: 403 }
+    );
+    await assert.rejects(
+      updateTickets('ticket-manager', event.id, 'revoke', { id: privateCredential.id }),
+      { status: 403 }
+    );
+    assert.equal(managerView.canIssue, false);
+    await assert.rejects(ticketList('ticket-manager', event.id, { kind: 'issuances' }), {
+      status: 403
+    });
+    await assert.rejects(ticketPeople('ticket-manager', event.id, { q: 'Jane' }), { status: 403 });
+    await assert.rejects(updateTickets('ticket-manager', event.id, 'void', { id: issued.id }), {
+      status: 403
+    });
+    await assert.rejects(
+      updateTickets('ticket-manager', event.id, 'decide', { id: issued.id, approve: true }),
+      { status: 403 }
+    );
+    assert.equal((await ticketPeople('owner', event.id, { q: 'Jane Doe' })).items.length, 1);
+    await db.ticketType.update({ where: { id: type }, data: { name: 'Renamed' } });
+    const page = await ticketList('owner', event.id, { kind: 'issuances', page: '1' });
+    assert.equal(page.total, 1);
+    assert.equal(page.items[0].ticketName, 'General Admission');
+  });
+
+  database(
+    'invitation expiry, rotation, revocation and merge reconcile pending requests',
+    async (db) => {
+      await createOwner(db);
+      const event = await ticketEvent(db);
+      const keep = await saveAttendee('owner', { firstName: 'Keep', email: address('keep') });
+      const drop = await saveAttendee('owner', { firstName: 'Drop', email: address('drop') });
+      assert.ok('id' in keep && 'id' in drop);
+      const inviteType = await addTicket(event.id, {
+        visibility: 'INVITE_ONLY',
+        approvalRequired: true
+      });
+      const issuedType = await addTicket(event.id);
+      const original = await updateTickets('owner', event.id, 'credential', {
+        ticketId: inviteType,
+        attendeeId: drop.id,
+        expiresAt: '2098-03-01T18:00',
+        timezone: 'Asia/Kolkata'
+      });
+      assert.ok('secret' in original);
+      const credential = await db.ticketCredential.findFirstOrThrow({
+        where: { ticketId: inviteType }
+      });
+      assert.equal(credential.expiresAt?.toISOString(), '2098-03-01T12:30:00.000Z');
+      await db.$transaction(async (tx) => {
+        assert.ok(
+          await verifyCredential(tx, event.id, original.secret, new Date('2098-03-01T12:29:59Z'))
+        );
+        assert.equal(
+          await verifyCredential(tx, event.id, original.secret, new Date('2098-03-01T12:30:00Z')),
+          null
+        );
+      });
+      await updateTickets('owner', event.id, 'issue', {
+        ticketId: inviteType,
+        attendeeId: drop.id,
+        token: original.secret,
+        complimentary: false,
+        requestId: randomUUID()
+      });
+      const rotated = await updateTickets('owner', event.id, 'credential', {
+        ticketId: inviteType,
+        rotateId: credential.id
+      });
+      assert.ok('secret' in rotated);
+      assert.equal(
+        (await db.ticketIssuance.findFirstOrThrow({ where: { credentialId: credential.id } }))
+          .state,
+        'STALE'
+      );
+      const next = await db.ticketCredential.findFirstOrThrow({
+        where: { ticketId: inviteType, revokedAt: null }
+      });
+      assert.equal(next.expiresAt?.toISOString(), credential.expiresAt?.toISOString());
+      await updateTickets('owner', event.id, 'issue', {
+        ticketId: inviteType,
+        attendeeId: drop.id,
+        token: rotated.secret,
+        complimentary: false,
+        requestId: randomUUID()
+      });
+      await updateTickets('owner', event.id, 'issue', {
+        ticketId: issuedType,
+        attendeeId: keep.id,
+        complimentary: false,
+        requestId: randomUUID()
+      });
+      await mergeAttendees('owner', {
+        keepId: keep.id,
+        dropId: drop.id,
+        keepRevision: 0,
+        dropRevision: 0,
+        fromRight: []
+      });
+      assert.equal(
+        (await db.ticketIssuance.findFirstOrThrow({ where: { credentialId: next.id } })).state,
+        'STALE'
+      );
+      assert.equal(
+        await db.ticketIssuance.count({ where: { attendeeId: keep.id, state: 'ISSUED' } }),
+        1
+      );
+      assert.equal(
+        (await unlockTicket(event.slug, { token: rotated.secret }, undefined)).status,
+        404
+      );
+      const other = await saveAttendee('owner', { firstName: 'Other', email: address('other') });
+      assert.ok('id' in other);
+      const invitation = await updateTickets('owner', event.id, 'credential', {
+        ticketId: inviteType,
+        attendeeId: other.id
+      });
+      assert.ok('secret' in invitation);
+      const last = await db.ticketCredential.findFirstOrThrow({
+        where: { ticketId: inviteType, attendeeId: other.id, revokedAt: null }
+      });
+      await updateTickets('owner', event.id, 'issue', {
+        ticketId: inviteType,
+        attendeeId: other.id,
+        token: invitation.secret,
+        complimentary: false,
+        requestId: randomUUID()
+      });
+      await updateTickets('owner', event.id, 'revoke', { id: last.id });
+      assert.equal(
+        (await db.ticketIssuance.findFirstOrThrow({ where: { credentialId: last.id } })).state,
+        'STALE'
+      );
+      assert.equal(
+        await db.ticketIssuance.count({ where: { attendeeId: keep.id, state: 'ISSUED' } }),
+        1
+      );
+    }
+  );
+
+  database('public unlock charges the shared limit only for failed verifications', async (db) => {
+    await createOwner(db);
+    const event = await ticketEvent(db);
+    const type = await addTicket(event.id, { visibility: 'HIDDEN' });
+    const link = await updateTickets('owner', event.id, 'credential', { ticketId: type });
+    assert.ok('secret' in link);
+    const limits = { general: 8, clientFailures: 2, eventFailures: 10 };
+    for (let i = 0; i < 3; i++)
+      assert.equal(
+        (await unlockTicket(event.slug, { token: link.secret }, ipRequest('10.3.3.3'), limits))
+          .status,
+        200
+      );
+    for (let i = 0; i < 2; i++)
+      assert.equal(
+        (await unlockTicket(event.slug, { token: 'wrong' }, ipRequest('10.3.3.3'), limits)).status,
+        404
+      );
+    assert.equal(
+      (await unlockTicket(event.slug, { token: 'wrong' }, ipRequest('10.3.3.3'), limits)).status,
+      429
+    );
+    assert.equal(
+      (await unlockTicket(event.slug, { token: link.secret }, ipRequest('10.3.3.3'), limits))
+        .status,
+      200
+    );
+    assert.equal(
+      (await unlockTicket(event.slug, { token: link.secret }, ipRequest('10.3.3.3'), limits))
+        .status,
+      200
+    );
+    assert.equal(
+      (await unlockTicket(event.slug, { token: link.secret }, ipRequest('10.3.3.3'), limits))
+        .status,
+      429
+    );
+    await db.rateLimit.deleteMany();
+    for (let i = 0; i < 240; i++) {
+      assert.equal(
+        (
+          await unlockTicket(
+            event.slug,
+            { token: link.secret },
+            ipRequest(`10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`)
+          )
+        ).status,
+        200
+      );
+    }
+    assert.equal(await db.rateLimit.count({ where: { key: `tickets/unlock/${event.id}` } }), 0);
+    for (let i = 0; i < 20; i++)
+      await unlockTicket(event.slug, { token: 'wrong' }, ipRequest('10.1.1.1'));
+    assert.equal(
+      (await unlockTicket(event.slug, { token: 'wrong' }, ipRequest('10.1.1.1'))).status,
+      429
+    );
+    const shared = await db.rateLimit.findUniqueOrThrow({
+      where: { key: `tickets/unlock/${event.id}` }
+    });
+    assert.equal(shared.count, 20);
+    assert.equal(
+      (await unlockTicket(event.slug, { token: link.secret }, ipRequest('10.2.2.2'))).status,
+      200
+    );
+  });
+
   database('the attendee source filter matches one source, not part of another', async (db) => {
     await createOwner(db);
     await saveAttendee('owner', { firstName: 'A', email: address('a'), source: 'Web' });
@@ -1068,7 +1713,7 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
     assert.deepEqual(
       (await list()).map((e) => e.areas),
       [
-        ['overview', 'check-in'],
+        ['overview', 'check-in', 'tickets'],
         ['check-in', 'attendees']
       ]
     );

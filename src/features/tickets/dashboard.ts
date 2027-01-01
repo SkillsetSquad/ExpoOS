@@ -1,0 +1,239 @@
+import 'server-only';
+import { z } from 'zod';
+import { missing } from '@/features/attendees/common';
+import { escapePattern } from '@/features/companies/normalize';
+import { workspaceSnapshot, workspaceTransaction } from '@/features/workspace/data';
+import { input } from '@/features/workspace/validation';
+import { attendeeScope, requireTicketPermission, ticketAccess, type TicketContext } from './access';
+import type { TicketDashboard } from './api';
+import { availability } from './availability';
+import { registrationCount } from './capacity';
+import { catalogueOperation, ticketForm } from './catalogue';
+import { mutateCredential } from './credentials';
+import { decideTicket, issueTicket, voidTicket } from './issue';
+
+function name(person: { firstName: string; lastName: string }) {
+  return [person.firstName, person.lastName].filter(Boolean).join(' ');
+}
+
+const order = [{ createdAt: 'desc' }, { id: 'desc' }] as const;
+
+async function dashboard(ctx: TicketContext): Promise<TicketDashboard> {
+  const { tx, event, canConfigure, canIssue } = ctx;
+  const now = new Date();
+  const registered = await registrationCount(tx, event.id);
+  const eventId = event.id;
+  const categories = await tx.ticketCategory.findMany({
+    where: { eventId },
+    orderBy: [{ position: 'asc' }, { id: 'asc' }],
+    select: { id: true, name: true, position: true }
+  });
+  const types = await tx.ticketType.findMany({
+    where: { eventId, ...(!canConfigure ? { control: { notIn: ['ARCHIVED', 'DRAFT'] } } : {}) },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    include: {
+      _count: { select: { issuances: { where: { state: 'ISSUED' } } } },
+      credentials: {
+        where: {
+          revokedAt: null,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+          ...(!canConfigure ? { id: { in: [] } } : !canIssue ? { attendeeId: null } : {})
+        },
+        select: {
+          id: true,
+          expiresAt: true,
+          attendee: { select: { firstName: true, lastName: true } }
+        }
+      }
+    }
+  });
+  return {
+    event: {
+      id: eventId,
+      slug: event.everPublished && ['PUBLISHED', 'LIVE'].includes(event.status) ? event.slug : null,
+      name: event.name,
+      currency: event.currency,
+      timezone: event.timezone,
+      capacity: event.ticketCapacity,
+      expectedAttendance: event.expectedAttendance,
+      registered
+    },
+    canConfigure,
+    canIssue,
+    categories,
+    tickets: types.map(({ _count: count, ...type }) => ({
+      ...ticketForm(type, event.timezone),
+      id: type.id,
+      revision: type.revision,
+      archived: type.control === 'ARCHIVED',
+      issued: count.issuances,
+      salesStartAt: type.salesStart?.toISOString() ?? null,
+      salesEndAt: type.salesEnd?.toISOString() ?? null,
+      ...availability(event, type, registered, count.issuances, now),
+      credentials: type.credentials.map((credential) => ({
+        id: credential.id,
+        attendeeName: credential.attendee ? name(credential.attendee) : null,
+        expiresAt: credential.expiresAt?.toISOString() ?? null
+      }))
+    }))
+  };
+}
+
+async function people(ctx: TicketContext, query: unknown) {
+  requireTicketPermission(ctx.canIssue);
+  const { tx, event } = ctx;
+  const { q, attendeeId } = input(
+    z.object({
+      q: z.string().trim().max(160).default(''),
+      attendeeId: z.string().max(40).optional()
+    }),
+    query
+  );
+  const terms = q
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => ({ contains: escapePattern(word), mode: 'insensitive' as const }));
+  const registered = { eventId: event.id, cancelledAt: null };
+  const items = await tx.attendee.findMany({
+    where: {
+      ...attendeeScope(ctx),
+      ...(attendeeId ? { id: attendeeId } : {}),
+      AND: terms.map((contains) => ({
+        OR: [
+          { firstName: contains },
+          { lastName: contains },
+          ...(ctx.directory ? [{ email: contains }, { phone: contains }] : [])
+        ]
+      }))
+    },
+    take: 25,
+    orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }, { id: 'asc' }],
+    select: {
+      id: true,
+      firstName: true,
+      lastName: true,
+      _count: { select: { registrations: { where: registered } } }
+    }
+  });
+  return {
+    items: items.map(({ _count: count, ...person }) => ({
+      id: person.id,
+      name: name(person),
+      registered: count.registrations > 0
+    }))
+  };
+}
+
+export function ticketList(userId: string, eventId: string, query: unknown, pageSize = 25) {
+  return workspaceSnapshot(async (tx) => {
+    const ctx = await ticketAccess(tx, userId, eventId);
+    requireTicketPermission(ctx.canIssue);
+    const { kind, page } = input(
+      z.object({
+        kind: z.enum(['requests', 'issuances']),
+        page: z.coerce.number().int().min(1).max(100000).default(1)
+      }),
+      query
+    );
+    const where = {
+      eventId,
+      state:
+        kind === 'issuances'
+          ? { in: ['ISSUED' as const] }
+          : { in: ['PENDING' as const, 'DECLINED' as const, 'STALE' as const] }
+    };
+    const pendingWhere = { eventId, state: 'PENDING' as const };
+    const decidedWhere = { eventId, state: { in: ['DECLINED' as const, 'STALE' as const] } };
+    // One at a time: a transaction runs its queries on a single connection.
+    const total = await tx.ticketIssuance.count({ where });
+    const pendingCount =
+      kind === 'requests' ? await tx.ticketIssuance.count({ where: pendingWhere }) : 0;
+    const offset = (page - 1) * pageSize;
+    const select = {
+      id: true,
+      state: true,
+      code: true,
+      reason: true,
+      snapshot: true,
+      ticket: { select: { name: true, pricing: true } },
+      attendee: { select: { firstName: true, lastName: true } }
+    } as const;
+    const pending =
+      kind === 'requests' && offset < pendingCount
+        ? await tx.ticketIssuance.findMany({
+            where: pendingWhere,
+            orderBy: [...order],
+            skip: offset,
+            take: pageSize,
+            select
+          })
+        : [];
+    const remaining = pageSize - pending.length;
+    const rest =
+      remaining > 0
+        ? await tx.ticketIssuance.findMany({
+            where: kind === 'requests' ? decidedWhere : where,
+            orderBy: [...order],
+            skip: kind === 'requests' ? Math.max(0, offset - pendingCount) : offset,
+            take: remaining,
+            select
+          })
+        : [];
+    const rows = [...pending, ...rest];
+    return {
+      page,
+      total,
+      items: rows.map((row) =>
+        kind === 'issuances'
+          ? {
+              id: row.id,
+              ticketName: (row.snapshot as { name?: string } | null)?.name ?? row.ticket.name,
+              attendeeName: name(row.attendee),
+              code: row.code ?? ''
+            }
+          : {
+              id: row.id,
+              ticketName: row.ticket.name,
+              pricing: row.ticket.pricing,
+              attendeeName: name(row.attendee),
+              status: row.state.toLowerCase(),
+              reason: row.reason
+            }
+      )
+    };
+  });
+}
+
+export function ticketDashboard(userId: string, eventId: string) {
+  return workspaceSnapshot(async (tx) => dashboard(await ticketAccess(tx, userId, eventId)));
+}
+
+export function ticketPeople(userId: string, eventId: string, query: unknown) {
+  return workspaceSnapshot(async (tx) => people(await ticketAccess(tx, userId, eventId), query));
+}
+
+export function updateTickets(userId: string, eventId: string, operation: string, body: unknown) {
+  return workspaceTransaction(async (tx) => {
+    const ctx = await ticketAccess(tx, userId, eventId);
+    switch (operation) {
+      case 'issue':
+        return issueTicket(ctx, body);
+      case 'decide':
+        return decideTicket(ctx, body);
+      case 'void':
+        return voidTicket(ctx, body);
+      case 'credential':
+      case 'revoke':
+        return mutateCredential(ctx, operation, body);
+      case 'save':
+      case 'state':
+      case 'capacity':
+      case 'category':
+      case 'remove-category':
+      case 'reorder-categories':
+        return catalogueOperation(ctx, operation, body);
+      default:
+        return missing();
+    }
+  });
+}

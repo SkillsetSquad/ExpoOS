@@ -19,4 +19,4 @@ Download the sample from **Import**. CSV and the first XLSX sheet accept up to 5
 
 Exports include all profiles matching the directory filters, across pages. They omit internal notes, photos, verification, consent and event records. CSV escapes spreadsheet formula prefixes. XLSX preserves text values.
 
-Tickets, payments and communications are reserved for later phases.
+Open the event’s **Tickets** workspace to configure ticket types and issue one active ticket per attendee. Cancelling a registration voids its active ticket. Self-service checkout, payments and communications are reserved for later phases.

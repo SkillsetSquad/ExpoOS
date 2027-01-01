@@ -23,6 +23,34 @@ Read [DESIGN.md](DESIGN.md) before adding or changing a page, and follow it. In 
 - Head dashboard pages with `PageShell` or `PageHeader`. Headings inside panels and sheets are `text-base font-semibold`, not uppercase.
 - Give a new sidebar entry an icon that no other entry uses.
 
+## Integration API
+
+Other systems call `/api/v1` with an API key. Each endpoint is defined once, and that definition drives the route, its page under **API → Reference** in the dashboard, and `/api/v1/openapi.json`. Don't add route files under `src/app/api/v1` or hand-write reference pages.
+
+The reference is always structured as **resource group → operation → the API and its docs**. For example: Events → Get an event → `GET /events/{eventId}` with its permission, parameters, example request, response and errors.
+
+When you add or change a dashboard feature, add or update its endpoints in the same change. Sign-in and account security, first-owner setup, invitation acceptance and API key management stay out of the API.
+
+### Add or change an endpoint
+
+1. Define it in `src/features/api/operations/`, in the group for its resource. Register a new group in `keyedGroups` in `src/features/api/registry.ts`, and a new permission in `src/features/api/scopes.ts`.
+2. Fill in the definition:
+   - `id` is a lowercase slug such as `get-event`. `title` is "Verb a noun", such as "Get an event".
+   - `path` uses plural nouns. Event data goes under `/events/{eventId}/…`. An action that isn't a plain create, update or delete is `POST …/{recordId}/verb`.
+   - `access` is `read` or `write`.
+   - `summary` is one sentence. Put rules a caller must know in `notes`.
+   - `query` and `body` list every accepted field with its type, whether it is required, and a description. Other fields are rejected.
+   - `example` and `response` use realistic values and the IDs in `sample`. `response` has the same field names and types as a real response.
+   - `errors` lists the failures particular to this endpoint.
+   - `run` calls the feature service with `userId`, so the API follows the same rules as the dashboard.
+3. Protect the data:
+   - A path with `{eventId}` accepts keys that include that event, so `run` must check that any child record belongs to it. Other paths accept only all-events keys. Use `reach: 'any'` only when `run` limits the result to `key.eventIds`.
+   - Data shared between events, such as the company directory and attendee profiles, stays out of reach of event-limited keys, even on an event path. Set `reach: 'all-events'`, or check `key.allEvents` in `run`, and add a case to the restriction test.
+   - Choose response fields explicitly, so a new database column is not published by accident.
+   - File and image URLs in responses point to `/api/v1`.
+   - Updates take `revision`. Actions that add a record someone could duplicate by retrying, such as a payment, take `requestId`.
+4. Call it in the walkthrough in `tests/api.db.test.ts`. The test fails on an endpoint it never called or a response that differs from its documented example. Database tests run only when `TEST_DATABASE_URL` names a migrated database ending in `_test`.
+
 ## Verify changes
 
 - Run `bun run check` for lint, type checks, and tests after code changes. Run `bun run build` when a change could affect the production build.

@@ -11,7 +11,8 @@ export const eventAreas = [
   'companies',
   'deliverables',
   'check-in',
-  'attendees'
+  'attendees',
+  'tickets'
 ] as const;
 export type EventArea = (typeof eventAreas)[number];
 export type WorkspaceRole = 'OWNER' | 'ADMIN' | 'STAFF';
@@ -61,10 +62,12 @@ export function eventAreasFor(role: WorkspaceRole, grants: EventPermission[]): E
   if (grants.includes('SALES')) areas.push('leads', 'companies', 'deliverables');
   if (grants.includes('CHECK_IN')) areas.push('check-in');
   if (grants.includes('ATTENDEES') || grants.includes('CHECK_IN')) areas.push('attendees');
+  if (grants.includes('ATTENDEES')) areas.push('tickets');
   return areas;
 }
 
 export const auditLabels = {
+  'ticket.changed': 'Tickets changed',
   'attendee.changed': 'Attendee changed',
   'attendee.registration': 'Registration changed',
   'attendee.merge': 'Attendees merged',
@@ -100,6 +103,8 @@ export const auditLabels = {
   'membership.created': 'Member added',
   'membership.updated': 'Role or event access changed',
   'membership.removed': 'Member removed',
+  'api_key.created': 'API key created',
+  'api_key.revoked': 'API key revoked',
   'auth.signed_in': 'Signed in',
   'auth.password_reset': 'Password reset'
 } as const;
