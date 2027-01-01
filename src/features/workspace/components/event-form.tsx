@@ -35,6 +35,7 @@ import { EventImages, type EventImageUrls } from './event-images';
 import { EventPreview } from './event-preview';
 import { panelClass } from './form-styles';
 import { Field, FormSection } from './forms';
+import { useUnloadWarning } from '@/hooks/use-unload-warning';
 import { useSwitchGuard } from './navigation';
 
 type Props = {
@@ -203,12 +204,7 @@ export function EventForm({
       : null
   );
 
-  useEffect(() => {
-    if (!guarded) return;
-    const warn = (unload: BeforeUnloadEvent) => unload.preventDefault();
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [guarded]);
+  useUnloadWarning(guarded);
 
   useEffect(() => {
     if (Object.keys(errors).length)

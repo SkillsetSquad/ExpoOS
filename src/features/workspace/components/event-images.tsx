@@ -147,7 +147,8 @@ function ImagePicker({
           type='button'
           variant='ghost'
           disabled={disabled}
-          aria-label={'Remove ' + kind}
+          // The name starts with the visible word, so voice control can find the button.
+          aria-label={(staged ? 'Clear ' : 'Remove ') + kind}
           onClick={onRemove}
         >
           {staged ? 'Clear' : 'Remove'}

@@ -27,9 +27,9 @@ ExpoOS is in early development. Here’s what works today.
 
 ### Working with deals
 
-Open **Sales CRM** inside an event. Owners, admins and staff with Sales permission see all its deals. **My Deals** filters by the assigned salesperson. Sales staff can create a basic company and contact here or link an existing company. Only owners and admins can override a duplicate warning or change pipeline settings.
+Open **Sales CRM** inside an event. Owners, admins and staff with Sales permission see all its deals. Owners, admins and staff with Sales permission can be assigned deals, and **My Deals** filters by the assigned salesperson. Sales staff can create a basic company and contact here or link an existing company. Only owners and admins can override a duplicate warning or change pipeline settings.
 
-A proposal captures the catalogue price and negotiated unit price. Only an explicit agreement confirmation by an owner or admin consumes package inventory. Closing a deal stops its reminders and leaves payments unchanged. Record receipts and refunds separately in Companies.
+A proposal captures the catalogue price and negotiated unit price. Only an explicit agreement confirmation by an owner or admin consumes package inventory. Closing a deal stops its reminders and leaves payments unchanged. Marking a deal Lost also releases its confirmed package, so only an owner or admin can do that. Record receipts and refunds separately in Companies.
 
 Follow-ups appear in the app using the event timezone. Deal attachments accept PDF, JPEG and PNG files up to 5 MB each. They are stored in PostgreSQL and included in database backups.
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useLayoutEffect, useRef } from 'react';
+import { useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
 
 import { Button } from '@/components/ui/button';
 
@@ -10,10 +10,21 @@ type Props = {
   confirmLabel: string;
   onConfirm: () => void;
   onCancel: () => void;
+  confirmDisabled?: boolean;
+  /** Extra fields. A picker inside must portal into `dialog` to appear above it. */
+  children?: (dialog: RefObject<HTMLDialogElement | null>) => ReactNode;
 };
 
 /** Asks before an action that changes or hides a record. Mount it only while asking. */
-function ConfirmDialog({ title, description, confirmLabel, onConfirm, onCancel }: Props) {
+function ConfirmDialog({
+  title,
+  description,
+  confirmLabel,
+  onConfirm,
+  onCancel,
+  confirmDisabled,
+  children
+}: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   // A layout effect closes the dialog while it is still on the page, which hands focus back.
@@ -43,8 +54,11 @@ function ConfirmDialog({ title, description, confirmLabel, onConfirm, onCancel }
         {title}
       </p>
       {description && <p className='text-muted-foreground mt-1 text-sm'>{description}</p>}
+      {children && <div className='mt-4'>{children(dialog)}</div>}
       <div className='mt-4 flex flex-col gap-2'>
-        <Button onClick={onConfirm}>{confirmLabel}</Button>
+        <Button disabled={confirmDisabled} onClick={onConfirm}>
+          {confirmLabel}
+        </Button>
         <Button variant='ghost' onClick={onCancel}>
           Cancel
         </Button>

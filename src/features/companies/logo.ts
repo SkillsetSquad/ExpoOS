@@ -4,7 +4,7 @@ import { getPrisma } from '@/server/db/prisma';
 import { convertEventImage } from '@/features/workspace/event-media';
 import { maxImageBytes } from '@/features/workspace/event-types';
 import { OperationError } from '@/server/entrypoint-policy';
-import { checkRevision, requireCompany, requireCompanyEventAccess } from './access';
+import { checkRevision, companyLogoUrl, requireCompany, requireCompanyEventAccess } from './access';
 import { saveCompany } from './directory';
 import { requireParticipation } from './participation';
 
@@ -71,6 +71,9 @@ export async function saveCompanyLogo(userId: string, companyId: string, form: u
       select: { revision: true }
     });
     await audit(tx, { action: 'company.updated', actor: member.user, targetId: companyId });
-    return { ...saved, logoUrl: data ? '/api/companies/logo/' + companyId : null };
+    return {
+      ...saved,
+      logoUrl: data ? companyLogoUrl({ id: companyId, revision: saved.revision }) : null
+    };
   });
 }

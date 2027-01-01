@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/expoos-client';
 import { z } from 'zod';
 import { requireCompany } from '@/features/companies/access';
-import { confirmAgreement } from '@/features/companies/assignments';
+import { cancelAgreement, confirmAgreement } from '@/features/companies/assignments';
 import { money, quantity, version } from '@/features/companies/packages';
 import { requireParticipation } from '@/features/companies/participation';
 import { currencies, input, recordId } from '@/features/workspace/validation';
@@ -198,7 +198,7 @@ export async function saveDeal(ctx: Context, body: unknown) {
     if (dueAt) await tx.salesFollowUp.create({ data: { dealId: id, dueAt } });
     changes.push(dueAt ? 'Follow-up scheduled for ' + data.dueLocal : 'Follow-up completed');
   }
-  await logChange(ctx, id, changes.join(' · ') || 'Deal updated');
+  await logChange(ctx, deal, changes.join(' · ') || 'Deal updated');
   return { saved: true, id };
 }
 
@@ -208,6 +208,7 @@ export async function moveDeal(ctx: Context, body: unknown) {
   const data = input(move, body);
   const deal = await findDeal(ctx, data);
   if (deal.revision !== data.revision) conflict();
+  await requireCompany(tx, ctx.member.organizationId, deal.companyId, true);
   const target = await tx.salesStage.findFirst({ where: { id: data.stageId, eventId } });
   if (!target) conflict();
   if (deal.stageId === target.id) return { saved: true };
@@ -217,6 +218,19 @@ export async function moveDeal(ctx: Context, body: unknown) {
       ? (await tx.salesLostReason.findFirst({ where: { eventId, id: data.reasonId } }))?.name
       : null;
   if (target.outcome === 'LOST' && !lostReason) invalid('Choose a lost deal reason.');
+  const proposal = deal.proposal;
+  const released =
+    target.outcome === 'LOST' && !proposal?.assignment?.cancelledAt ? proposal?.assignmentId : null;
+  if (released) {
+    // Cancelling an agreement is for owners and admins, whichever screen it starts from.
+    if (!ctx.manager)
+      throw new OperationError(
+        403,
+        'An owner or admin must mark this deal lost, because it releases a confirmed package.'
+      );
+    const row = await tx.sponsorshipAssignment.findUniqueOrThrow({ where: { id: released } });
+    await cancelAgreement(tx, ctx.actor, row);
+  }
   await tx.salesDeal.update({
     where: { id: deal.id },
     data: {
@@ -233,8 +247,12 @@ export async function moveDeal(ctx: Context, body: unknown) {
     });
   await logChange(
     ctx,
-    deal.id,
-    deal.stage.name + ' → ' + target.name + (lostReason ? ' · ' + lostReason : '')
+    deal,
+    deal.stage.name +
+      ' → ' +
+      target.name +
+      (lostReason ? ' · ' + lostReason : '') +
+      (released ? ' · Released ' + proposal!.name + ' × ' + proposal!.units : '')
   );
   return { saved: true };
 }
@@ -262,6 +280,6 @@ export async function confirmDeal(ctx: Context, body: unknown) {
   });
   await tx.salesProposal.update({ where: { dealId: deal.id }, data: { assignmentId } });
   await tx.salesDeal.update({ where: { id: deal.id }, data: { revision: { increment: 1 } } });
-  await logChange(ctx, deal.id, 'Agreement confirmed · ' + p.name);
+  await logChange(ctx, deal, 'Agreement confirmed · ' + p.name);
   return { saved: true };
 }

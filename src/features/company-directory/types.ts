@@ -1,8 +1,6 @@
 // Types shared across the company-directory feature.
 // These mirror what the API returns; keep them aligned with the README contract.
-
-export type CompanyRole = 'SPONSOR' | 'EXHIBITOR' | 'BOTH';
-export type InteractionChannel = 'NOTE' | 'EMAIL' | 'WHATSAPP' | 'CALL' | 'MEETING' | 'OTHER';
+import type { CompanyRole, PagedResult } from '@/features/companies/components/types';
 
 export interface CompanyManager {
   id: string;
@@ -23,6 +21,18 @@ export interface CompanySummary {
   counts: { events: number; contacts: number };
 }
 
+/** As the server sends it. */
+export type CompanySummaryRaw = Omit<CompanySummary, 'counts'> & {
+  _count: CompanySummary['counts'];
+};
+
+export function toSummaries(page: PagedResult<CompanySummaryRaw>): PagedResult<CompanySummary> {
+  return {
+    ...page,
+    items: page.items.map(({ _count, ...company }) => ({ ...company, counts: _count }))
+  };
+}
+
 export interface EventLink {
   role: CompanyRole;
   revision: number;
@@ -36,6 +46,9 @@ export interface EventLink {
     currency: string;
   };
   contacts: Array<{ contactId: string }>;
+  /** Has a confirmed package that is not cancelled. */
+  holdsPackage: boolean;
+  hasPayments: boolean;
 }
 
 export interface CompanyProfile {
@@ -62,28 +75,6 @@ export interface CompanyProfile {
   events: EventLink[];
 }
 
-export interface Contact {
-  id: string;
-  name: string;
-  title: string | null;
-  email: string | null;
-  whatsapp: string | null;
-  revision: number;
-  /** Null for active contacts; ISO string when archived. Backend returns this field. */
-  archivedAt: string | null;
-}
-
-export interface Interaction {
-  id: string;
-  eventId: string | null;
-  contactId: string | null;
-  channel: InteractionChannel;
-  summary: string;
-  occurredAt: string;
-  createdAt: string;
-  authorName: string;
-}
-
 export interface SponsorshipPayment {
   id: string;
   eventId: string | null;
@@ -97,11 +88,6 @@ export interface SponsorshipPayment {
 export interface SponsorshipData {
   items: SponsorshipPayment[];
   totals: Array<{ currency: string; amount: string }>;
-  nextCursor?: string;
-}
-
-export interface PagedResult<T> {
-  items: T[];
   nextCursor?: string;
 }
 
@@ -120,18 +106,3 @@ export interface Manager {
   id: string;
   name: string;
 }
-
-export const channelLabels: Record<InteractionChannel, string> = {
-  NOTE: 'Note',
-  EMAIL: 'Email',
-  WHATSAPP: 'WhatsApp',
-  CALL: 'Call',
-  MEETING: 'Meeting',
-  OTHER: 'Other'
-};
-
-export const roleLabels: Record<CompanyRole, string> = {
-  SPONSOR: 'Sponsor',
-  EXHIBITOR: 'Exhibitor',
-  BOTH: 'Sponsor + Exhibitor'
-};

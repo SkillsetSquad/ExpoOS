@@ -37,7 +37,7 @@ A company save returns `{ saved: true, company: { id, revision } }` or `{ saved:
 | POST `link` | `companyId`, `role` (`SPONSOR`, `EXHIBITOR`, or `BOTH`), and the link's `revision` for a role change. Repeating the current role returns the existing link. Removing a sponsorship role requires Owner or Admin access. |
 | POST `log-interaction` | Same fields as the organization operation. Accepts an ISO datetime with offset and channels `NOTE`, `EMAIL`, `WHATSAPP`, `CALL`, `MEETING`, and `OTHER`. Author comes from the session. |
 | POST `assign-contacts` | Owner or Admin. Send `companyId`, link `revision`, and full `contactIds` array. |
-| POST `record-payment` | Owner or Admin. Send `companyId`, client-generated UUID `requestId`, `currency`, positive decimal string `amount`, `paidOn` (YYYY-MM-DD), optional `reference`, and `receiptId` for a refund. |
+| POST `record-payment` | Owner or Admin. The company must be a sponsor, or an exhibitor holding a package; refunds of money already received need no package. Send `companyId`, client-generated UUID `requestId`, `currency`, positive decimal string `amount`, `paidOn` (YYYY-MM-DD), optional `reference`, and `receiptId` for a refund. |
 | GET `receipts` | Owner or Admin. Send `companyId`, `currency`, and optional `after` to list receipts for this event and currency. |
 | GET `sponsorship` | Owner or Admin. Send `companyId` and optional `after`. The organization operation returns lifetime totals, while this operation returns event totals. |
 
@@ -49,14 +49,14 @@ Payment totals are exact decimal strings by currency. Refund amounts are negativ
 
 ## Sponsorship packages
 
-Use the event Companies prefix. Owners and admins manage the catalogue, confirm agreements and cancel them. Staff with this event's Sales grant can read packages and agreements and update delivery. Any linked company can hold packages, including exhibitors. Payment permissions are unchanged.
+Use the event Companies prefix. Owners and admins manage the catalogue, confirm agreements and cancel them. Marking a sales deal Lost cancels its agreement too. Staff with this event's Sales grant can read packages and agreements and update delivery. Any linked company can hold packages, including exhibitors. An exhibitor holding a package can have payments recorded for it.
 
 | Method and operation | Inputs |
 | --- | --- |
 | GET `packages` | Returns event currency and ordered items including archived offers, assigned units and remaining units (null for unlimited). |
-| POST `save-package` | Send `name`, optional `description`, event `currency`, decimal string `price`, `capacity` (positive integer or null), ordered `benefits` and `deliverables` arrays. Include `packageId` and `revision` together on update. |
+| POST `save-package` | Send `name`, optional `description`, event `currency`, decimal string `price`, `capacity` (positive integer or null), ordered `benefits` and `deliverables` arrays. Each list takes up to 50 lines. Include `packageId` and `revision` together on update. On create, send a `requestId` (20–40 lowercase letters or digits, such as a UUID without hyphens) and reuse it on a retry; it becomes the package ID. |
 | POST `archive-package` | `packageId`, `revision`, `archived`. Reprice archived offers before restoring if the event currency changed. |
-| POST `reorder-packages` | `source` and `target` objects with `packageId`, `position`, and `revision`, plus `catalogueVersion` from GET `packages`. Moves source to target's position; a stale catalogue returns 409. The previous `items` array of every package's `packageId` and `revision` in the new order remains supported. |
+| POST `reorder-packages` | `source` and `target` objects with `packageId`, `position`, and `revision`, plus `catalogueVersion` from GET `packages`. Moves source to target's position; a stale catalogue returns 409. Reordering changes positions only, not revisions. |
 | GET `assignments` | `companyId`. Returns locked terms, totals and delivery progress, including cancelled agreements. |
 | POST `assign-package` | `companyId`, `packageId`, package `revision`, positive integer `units`, decimal string `unitPrice`, UUID `requestId`. Reuse the same UUID for a retry. |
 | POST `update-delivery` | `assignmentId`, assignment `revision`, `deliverableId`, absolute integer `completed` between zero and the agreed quantity. |

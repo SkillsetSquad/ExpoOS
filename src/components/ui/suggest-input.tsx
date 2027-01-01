@@ -22,7 +22,11 @@ function SuggestInput({ suggestions, value, onValueChange, maxLength }: Props) {
       <Autocomplete.Root
         items={suggestions}
         value={value}
-        onValueChange={onValueChange}
+        onValueChange={(next, details) => {
+          // Escape on a closed list empties the field by default, losing the saved answer.
+          if (details.reason === 'escape-key') details.cancel();
+          else onValueChange(next);
+        }}
         // A finished answer shows the whole list again, so it can be changed by picking.
         filter={(item, query) => suggestions.includes(query) || contains(item, query)}
         openOnInputClick

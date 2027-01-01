@@ -1,14 +1,25 @@
+// Building a formatter is slow, and the board formats every card on each keystroke.
+const formatters = new Map<string, Intl.DateTimeFormat>();
+function formatter(timeZone: string) {
+  let found = formatters.get(timeZone);
+  if (!found) {
+    found = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23'
+    });
+    formatters.set(timeZone, found);
+  }
+  return found;
+}
+
 /** ISO wall-clock input in the event's timezone, independent of the device timezone. */
 export function eventLocal(instant: string, timezone: string) {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23'
-  }).formatToParts(new Date(instant));
+  const parts = formatter(timezone).formatToParts(new Date(instant));
   const { year, month, day, hour, minute } = Object.fromEntries(
     parts.map(({ type, value }) => [type, value])
   );
@@ -36,4 +47,13 @@ export function stageTotals(deals: { currency: string; value: string }[]) {
   for (const { currency, value } of deals)
     totals.set(currency, (totals.get(currency) ?? BigInt(0)) + thousandths(value));
   return [...totals].map(([code, value]) => code + ' ' + decimalAmount(value)).join(' · ') || '—';
+}
+
+export function dueBucket(dueAt: string | null, zone: string) {
+  if (!dueAt) return 'none';
+  const now = new Date();
+  if (new Date(dueAt) < now) return 'late';
+  return eventLocal(dueAt, zone).slice(0, 10) === eventLocal(now.toISOString(), zone).slice(0, 10)
+    ? 'today'
+    : 'upcoming';
 }

@@ -51,6 +51,7 @@ export const companyIdentity = {
   industry: true,
   country: true,
   archivedAt: true,
+  revision: true,
   logo: { select: { companyId: true } }
 } satisfies Prisma.CompanySelect;
 
@@ -62,16 +63,17 @@ export const contactIdentity = {
   whatsapp: true
 } satisfies Prisma.CompanyContactSelect;
 
-export function withCompanyLogo<T extends { id: string; logo: { companyId: string } | null }>(
-  { logo, ...company }: T,
-  eventId?: string
-) {
-  return {
-    ...company,
-    logoUrl: logo
-      ? '/api/companies/logo/' + company.id + (eventId ? '?eventId=' + eventId : '')
-      : null
-  };
+/** The revision makes each logo version its own URL, so browsers can keep it. */
+export function companyLogoUrl(company: { id: string; revision: number }, eventId?: string) {
+  const query = new URLSearchParams(eventId ? { eventId } : undefined);
+  query.set('v', String(company.revision));
+  return '/api/companies/logo/' + company.id + '?' + query;
+}
+
+export function withCompanyLogo<
+  T extends { id: string; revision: number; logo: { companyId: string } | null }
+>({ logo, ...company }: T, eventId?: string) {
+  return { ...company, logoUrl: logo ? companyLogoUrl(company, eventId) : null };
 }
 
 export function checkRevision(current: number, submitted: number | undefined, label: string) {

@@ -1,9 +1,12 @@
 import { z } from 'zod';
 import { requireCompany } from '@/features/companies/access';
+import { recordInteraction } from '@/features/companies/participation';
 import { interactionFields } from '@/features/companies/validation';
 import { input } from '@/features/workspace/validation';
 import { DownloadResult, OperationError } from '@/server/entrypoint-policy';
-import { findDeal, idQuery, invalid, logChange, type Context } from './context';
+import { conflict, findDeal, idQuery, invalid, logChange, type Context } from './context';
+
+const maxAttachments = 20;
 
 export async function details(ctx: Context, query: unknown) {
   const { id: dealId } = await findDeal(ctx, query);
@@ -26,31 +29,33 @@ const note = idQuery.extend({
 export async function addNote(ctx: Context, body: unknown) {
   const { tx, actor, eventId } = ctx;
   const { id: dealId, requestId, channel, summary } = input(note, body);
-  const { companyId } = await findDeal(ctx, body);
-  if (!(await tx.salesActivity.count({ where: { dealId, requestId } }))) {
+  const deal = await findDeal(ctx, body);
+  const text = channel + ' · ' + summary;
+  const previous = await tx.salesActivity.findFirst({
+    where: { dealId, requestId },
+    select: { text: true }
+  });
+  // A retry repeats the same note. Anything else under this ID would be lost.
+  if (previous && previous.text !== text) conflict();
+  if (!previous) {
+    const { companyId } = deal;
     await requireCompany(tx, ctx.member.organizationId, companyId, true);
-    const interaction = await tx.companyInteraction.create({
-      data: {
-        companyId,
-        eventId,
-        channel,
-        summary,
-        occurredAt: new Date(),
-        authorId: actor.id,
-        authorName: actor.name
-      }
+    const interaction = await recordInteraction(tx, actor, {
+      companyId,
+      eventId,
+      channel,
+      summary,
+      occurredAt: new Date()
     });
-    await logChange(ctx, dealId, channel + ' · ' + summary, {
-      requestId,
-      interactionId: interaction.id
-    });
+    await logChange(ctx, deal, text, { requestId, interactionId: interaction.id });
   }
   return { saved: true };
 }
 
 export async function upload(ctx: Context, body: unknown) {
   if (!(body instanceof FormData)) invalid('Choose a file.');
-  const { id: dealId } = await findDeal(ctx, { id: body.get('id') });
+  const deal = await findDeal(ctx, { id: body.get('id') });
+  const dealId = deal.id;
   const requestId = input(z.uuid(), body.get('requestId'));
   const file = body.get('file');
   if (!(file instanceof File) || !file.size || file.size > 5 * 1024 * 1024)
@@ -74,9 +79,17 @@ export async function upload(ctx: Context, body: unknown) {
     )
   )
     invalid('Choose a PDF, JPEG or PNG with a matching extension.');
-  if (!(await ctx.tx.salesAttachment.count({ where: { dealId, requestId } }))) {
+  const previous = await ctx.tx.salesAttachment.findFirst({
+    where: { dealId, requestId },
+    select: { name: true, data: true }
+  });
+  if (previous && (previous.name !== name || !data.equals(previous.data))) conflict();
+  if (!previous) {
+    await requireCompany(ctx.tx, ctx.member.organizationId, deal.companyId, true);
+    if ((await ctx.tx.salesAttachment.count({ where: { dealId } })) >= maxAttachments)
+      invalid('A deal can hold up to ' + maxAttachments + ' files.');
     await ctx.tx.salesAttachment.create({ data: { dealId, requestId, name, mime, data } });
-    await logChange(ctx, dealId, 'Attached ' + name);
+    await logChange(ctx, deal, 'Attached ' + name);
   }
   return { saved: true };
 }

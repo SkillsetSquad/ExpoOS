@@ -13,9 +13,10 @@ import {
   SheetHeader,
   SheetTitle
 } from '@/components/ui/sheet';
+import { roleOptions, type CompanyRole } from '@/features/companies/components/types';
 import { linkEventCompany, searchEventCompanies } from '../api';
-import type { CompanyRole, SearchCompanyItem } from '../types';
-import { RoleBadge, roleOptions } from './role-badge';
+import type { SearchCompanyItem } from '../types';
+import { RoleBadge } from './role-badge';
 
 interface Props {
   eventId: string;

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { requireCompany } from '@/features/companies/access';
-import { normalizedName } from '@/features/companies/normalize';
+import { normalizedName, websiteDomain } from '@/features/companies/normalize';
 import { companySearch } from '@/features/companies/directory';
 import { requireParticipation } from '@/features/companies/participation';
 import {
@@ -68,7 +68,7 @@ export async function newCompany(ctx: Context, body: unknown) {
   const { name, website, role, contactName, contactEmail, allowDuplicate } = input(create, body);
   if (contactEmail && !contactName) invalid('Enter a contact name.');
   const organizationId = member.organizationId;
-  const websiteDomain = website ? new URL(website).hostname.replace(/^www\./, '') : null;
+  const domain = websiteDomain(website);
   const key = normalizedName(name);
   if (allowDuplicate) requireAdmin(ctx);
   else {
@@ -77,7 +77,7 @@ export async function newCompany(ctx: Context, body: unknown) {
         organizationId,
         OR: [
           { normalizedName: key },
-          ...(websiteDomain ? [{ websiteDomain }] : []),
+          ...(domain ? [{ websiteDomain: domain }] : []),
           ...(contactEmail
             ? [
                 {
@@ -94,13 +94,18 @@ export async function newCompany(ctx: Context, body: unknown) {
             : [])
         ]
       },
-      select: identity,
+      select: { ...identity, archivedAt: true },
       take: 10
     });
-    if (duplicates.length) return { duplicates };
+    if (duplicates.length)
+      return {
+        duplicates: duplicates.map(({ archivedAt, ...match }) =>
+          archivedAt ? { ...match, archived: true } : match
+        )
+      };
   }
   const company = await tx.company.create({
-    data: { organizationId, name, normalizedName: key, website, websiteDomain },
+    data: { organizationId, name, normalizedName: key, website, websiteDomain: domain },
     select: identity
   });
   const companyId = company.id;

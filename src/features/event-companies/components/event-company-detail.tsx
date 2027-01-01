@@ -1,11 +1,6 @@
 'use client';
-import { CompanyFormSheet } from '@/features/company-directory/company-form-sheet';
-import { getCompanyProfile } from '@/features/company-directory/api';
-import type { CompanyProfile } from '@/features/company-directory/types';
-
-import { CompanySponsorship } from '@/features/sponsorship/components';
-
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { Icons } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { controlClass } from '@/components/ui/picker-styles';
@@ -17,6 +12,19 @@ import {
   SheetHeader,
   SheetTitle
 } from '@/components/ui/sheet';
+import { CompanyLogo } from '@/features/companies/components/company-logo';
+import {
+  channelLabels,
+  channelOptions,
+  roleOptions,
+  type CompanyRole,
+  type InteractionChannel
+} from '@/features/companies/components/types';
+import { usePagedList } from '@/features/companies/components/use-paged-list';
+import { getCompanyProfile } from '@/features/company-directory/api';
+import { CompanyFormSheet } from '@/features/company-directory/company-form-sheet';
+import type { CompanyProfile } from '@/features/company-directory/types';
+import { CompanySponsorship } from '@/features/sponsorship/components';
 import { dashboard } from '@/features/workspace/model';
 import { cn } from '@/lib/utils';
 import {
@@ -25,14 +33,8 @@ import {
   linkEventCompany,
   logEventInteraction
 } from '../api';
-import type {
-  CompanyInteraction,
-  CompanyRole,
-  EventCompanyDetail as DetailData,
-  InteractionChannel
-} from '../types';
-import { channelLabel, channelOptions } from './channel-badge';
-import { RoleBadge, roleOptions } from './role-badge';
+import type { EventCompanyDetail as DetailData } from '../types';
+import { RoleBadge } from './role-badge';
 import { EventContactAssignment } from './event-contact-assignment';
 
 function formatDate(iso: string) {
@@ -59,7 +61,7 @@ interface ContentProps {
   isManager: boolean;
   allowProfileEdit?: boolean;
   onRoleChange: (companyId: string, role: CompanyRole, revision: number) => void;
-  // #8 — companyId and the saved occurredAt are forwarded so the parent can
+  // companyId and the saved occurredAt are forwarded so the parent can
   // update only the affected row's timestamp in place.
   onInteractionSaved: (companyId: string, occurredAt: string) => void;
 }
@@ -80,18 +82,17 @@ function CompanyDetailContent({
   const [detailLoading, setDetailLoading] = useState(true);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detail, setDetail] = useState<DetailData | null>(null);
-  const [activity, setActivity] = useState<CompanyInteraction[]>([]);
-  const [activityCursor, setActivityCursor] = useState<string | undefined>();
-  const [loadingMore, setLoadingMore] = useState(false);
+  const fetchActivity = useCallback(
+    (after?: string) => fetchEventCompanyActivity(eventId, companyId, after),
+    [eventId, companyId]
+  );
+  const activity = usePagedList(fetchActivity);
 
   const [channel, setChannel] = useState<InteractionChannel>('NOTE');
   const [summary, setSummary] = useState('');
   const [contactId, setContactId] = useState('');
   const [logging, setLogging] = useState(false);
   const [logError, setLogError] = useState<string | null>(null);
-
-  // #7 — separate error for load-more so existing rows/cursor are preserved.
-  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
 
   const [editing, setEditing] = useState<CompanyProfile>();
   const [profileBusy, setProfileBusy] = useState(false);
@@ -122,47 +123,55 @@ function CompanyDetailContent({
   const [roleError, setRoleError] = useState<string | null>(null);
   const [contactAssignError, setContactAssignError] = useState<string | null>(null);
 
+  const [savingRole, setSavingRole] = useState(false);
+
   // All setState calls happen after the first await — no synchronous setState in effect.
   useEffect(() => {
     let cancelled = false;
-    async function load() {
-      try {
-        const [det, act] = await Promise.all([
-          fetchEventCompanyDetail(eventId, companyId),
-          fetchEventCompanyActivity(eventId, companyId)
-        ]);
-        if (!cancelled) {
-          setDetail(det);
-          setActivity(act.items);
-          setActivityCursor(act.nextCursor);
-          setDetailLoading(false);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setDetailError(err instanceof Error ? err.message : 'Failed to load company');
-          setDetailLoading(false);
-        }
-      }
-    }
-    void load();
+    fetchEventCompanyDetail(eventId, companyId)
+      .then((loaded) => {
+        if (cancelled) return;
+        setDetail(loaded);
+        setDetailLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setDetailError(err instanceof Error ? err.message : 'Failed to load company');
+        setDetailLoading(false);
+      });
     return () => {
       cancelled = true;
     };
   }, [eventId, companyId]);
 
-  async function loadMoreActivity() {
-    if (!activityCursor) return;
-    setLoadingMore(true);
-    setLoadMoreError(null);
+  /** Fetches the link again and keeps the log form's contact in step with it. */
+  async function refreshDetail() {
+    const updated = await fetchEventCompanyDetail(eventId, companyId);
+    setDetail(updated);
+    // Clear the selected log-interaction contact if it is no longer assigned.
+    setContactId((prev) => (updated.contacts.some((c) => c.id === prev) ? prev : ''));
+    return updated;
+  }
+
+  async function changeRole(role: CompanyRole) {
+    if (!detail) return;
+    setRoleError(null);
+    setSavingRole(true);
     try {
-      const page = await fetchEventCompanyActivity(eventId, companyId, activityCursor);
-      setActivity((prev) => [...prev, ...page.items]);
-      setActivityCursor(page.nextCursor);
+      const link = await linkEventCompany(eventId, companyId, role, detail.revision);
+      setDetail((d) => (d ? { ...d, role: link.role, revision: link.revision } : d));
+      onRoleChange(companyId, link.role, link.revision);
     } catch (err) {
-      // #7 — keep existing items and cursor intact; show a retry affordance.
-      setLoadMoreError(err instanceof Error ? err.message : 'Failed to load more activity.');
+      setRoleError(err instanceof Error ? err.message : 'Failed to update role.');
+      // Someone else may have changed the link: get its current revision before another try.
+      try {
+        const updated = await refreshDetail();
+        onRoleChange(companyId, updated.role, updated.revision);
+      } catch {
+        // The first error is already on screen.
+      }
     } finally {
-      setLoadingMore(false);
+      setSavingRole(false);
     }
   }
 
@@ -178,7 +187,7 @@ function CompanyDetailContent({
         summary: summary.trim(),
         contactId: contactId || undefined
       });
-      const newItem: CompanyInteraction = {
+      activity.prepend({
         id: entry.id,
         eventId,
         contactId: contactId || null,
@@ -187,9 +196,8 @@ function CompanyDetailContent({
         occurredAt: entry.occurredAt,
         createdAt: entry.occurredAt,
         authorName: entry.authorName
-      };
-      setActivity((prev) => [newItem, ...prev]);
-      // #8 — pass companyId and the saved occurredAt so the parent can update
+      });
+      // Pass companyId and the saved occurredAt so the parent can update
       // only the affected row's timestamp in place, without refetching page 1
       // or discarding the loaded cursor.
       onInteractionSaved(companyId, entry.occurredAt);
@@ -203,7 +211,7 @@ function CompanyDetailContent({
     }
   }
 
-  if (detailLoading) {
+  if (detailLoading || (activity.items === null && !activity.error)) {
     return (
       <div className='flex h-40 items-center justify-center'>
         <Icons.spinner
@@ -214,10 +222,10 @@ function CompanyDetailContent({
     );
   }
 
-  if (detailError || !detail) {
+  if (detailError || !detail || !activity.items) {
     return (
       <p role='alert' className='text-destructive p-4 text-sm'>
-        {detailError ?? 'Company not found.'}
+        {detailError || activity.error || 'Company not found.'}
       </p>
     );
   }
@@ -228,22 +236,7 @@ function CompanyDetailContent({
     <>
       <SheetHeader>
         <div className='flex items-start gap-3'>
-          {detail.company.logoUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={detail.company.logoUrl}
-              alt=''
-              aria-hidden
-              className='size-10 rounded-md object-contain'
-            />
-          ) : (
-            <span
-              aria-hidden
-              className='bg-muted flex size-10 shrink-0 items-center justify-center rounded-md'
-            >
-              <Icons.building className='text-muted-foreground size-5' />
-            </span>
-          )}
+          <CompanyLogo url={detail.company.logoUrl} size='sheet' />
           <div className='min-w-0 flex-1'>
             <SheetTitle className='truncate text-xl font-bold'>{detail.company.name}</SheetTitle>
             <SheetDescription className='mt-0.5 flex flex-wrap items-center gap-2'>
@@ -311,12 +304,12 @@ function CompanyDetailContent({
                 />
               </>
             )}
-            <a
+            <Link
               href={`${dashboard}/companies/${detail.company.id}`}
               className='text-primary text-sm hover:underline'
             >
               View full profile →
-            </a>
+            </Link>
           </div>
         )}
 
@@ -329,22 +322,8 @@ function CompanyDetailContent({
             <Select
               id='detail-role'
               value={detail.role}
-              onValueChange={async (next) => {
-                const role = next as CompanyRole;
-                setRoleError(null);
-                try {
-                  const link = await linkEventCompany(
-                    eventId,
-                    detail.company.id,
-                    role,
-                    detail.revision
-                  );
-                  setDetail((d) => (d ? { ...d, role: link.role, revision: link.revision } : d));
-                  onRoleChange(detail.company.id, link.role, link.revision);
-                } catch (err) {
-                  setRoleError(err instanceof Error ? err.message : 'Failed to update role.');
-                }
-              }}
+              disabled={savingRole}
+              onValueChange={(next) => void changeRole(next as CompanyRole)}
               options={
                 // Sales reps (non-managers) holding SPONSOR or BOTH cannot switch to EXHIBITOR
                 // because that would strip the sponsorship. Filter that option out for them.
@@ -403,12 +382,7 @@ function CompanyDetailContent({
                   onSaved={async () => {
                     setContactAssignError(null);
                     try {
-                      const updated = await fetchEventCompanyDetail(eventId, companyId);
-                      setDetail(updated);
-                      // Clear the selected log-interaction contact if it is no longer assigned.
-                      setContactId((prev) =>
-                        updated.contacts.some((c) => c.id === prev) ? prev : ''
-                      );
+                      await refreshDetail();
                     } catch (err) {
                       setContactAssignError(
                         err instanceof Error
@@ -441,7 +415,6 @@ function CompanyDetailContent({
                   <label htmlFor='log-channel' className='sr-only'>
                     Channel
                   </label>
-                  {/* #9 — disable all inputs while submit is in-flight */}
                   <Select
                     id='log-channel'
                     value={channel}
@@ -504,14 +477,14 @@ function CompanyDetailContent({
           <h2 id='activity-heading' className='mb-2 text-sm font-semibold'>
             Activity
           </h2>
-          {activity.length === 0 ? (
+          {activity.items.length === 0 ? (
             <p className='text-muted-foreground text-sm'>No activity recorded yet.</p>
           ) : (
             <ol className='space-y-2'>
-              {activity.map((item) => (
+              {activity.items.map((item) => (
                 <li key={item.id} className='bg-muted rounded-lg px-3 py-2 text-sm'>
                   <div className='flex items-center justify-between gap-2'>
-                    <span className='font-medium'>{channelLabel(item.channel)}</span>
+                    <span className='font-medium'>{channelLabels[item.channel]}</span>
                     <time
                       dateTime={item.occurredAt}
                       className='text-muted-foreground shrink-0 text-xs'
@@ -527,23 +500,23 @@ function CompanyDetailContent({
               ))}
             </ol>
           )}
-          {/* #7 — show retry on failure; cursor and existing items are preserved */}
-          {loadMoreError && (
+          {/* A failed "load more" keeps the rows and the cursor, and offers to try again. */}
+          {activity.error && (
             <p role='alert' className='text-destructive mt-2 text-xs'>
-              {loadMoreError}{' '}
-              <Button type='button' variant='ghost' onClick={() => void loadMoreActivity()}>
+              {activity.error}{' '}
+              <Button type='button' variant='ghost' onClick={() => void activity.loadMore()}>
                 Retry
               </Button>
             </p>
           )}
-          {activityCursor && !loadMoreError && (
+          {activity.nextCursor && !activity.error && (
             <Button
               variant='ghost'
               className='mt-2 w-full'
-              disabled={loadingMore}
-              onClick={() => void loadMoreActivity()}
+              disabled={activity.loadingMore}
+              onClick={() => void activity.loadMore()}
             >
-              {loadingMore ? 'Loading…' : 'Load more'}
+              {activity.loadingMore ? 'Loading…' : 'Load more'}
             </Button>
           )}
         </section>

@@ -171,7 +171,8 @@ export async function saveEvent(
         ...entry(created),
         action: 'event.created',
         details: {
-          after: await auditValues(tx, after, Object.keys(after) as (keyof EventFields)[])
+          after: await auditValues(tx, after, Object.keys(after) as (keyof EventFields)[]),
+          ...Object.fromEntries(initialImages.map(({ kind }) => [kind, 'Uploaded']))
         }
       });
       return savedResult(created);

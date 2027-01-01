@@ -1,5 +1,5 @@
 import 'server-only';
-import { normalizedName } from './normalize';
+import { normalizedName, websiteDomain } from './normalize';
 import type { Prisma } from '@prisma/expoos-client';
 import { createHash } from 'node:crypto';
 import { getPrisma } from '@/server/db/prisma';
@@ -58,6 +58,16 @@ export function numberedPage<T extends { id: string }>(rows: T[]) {
   return { items, nextCursor: rows.length > pageSize ? items.at(-1)?.id : undefined };
 }
 
+/** Continues after the row a cursor names, which must still be in the list. */
+export async function afterRow(
+  after: string | undefined,
+  find: (id: string) => PromiseLike<unknown>
+): Promise<{ cursor?: { id: string }; skip?: number }> {
+  if (!after) return {};
+  if (!(await find(after))) throw new OperationError(409, 'Results changed. Reload and try again.');
+  return { cursor: { id: after }, skip: 1 };
+}
+
 export function companyCursor({ normalizedName, id }: { normalizedName: string; id: string }) {
   const nameVersion = createHash('sha256').update(normalizedName).digest('base64url');
   return id + '.' + nameVersion;
@@ -107,8 +117,8 @@ export async function listCompanies(userId: string, query: unknown) {
     ...(status === 'active' ? { archivedAt: null } : {}),
     ...(status === 'archived' ? { archivedAt: { not: null } } : {}),
     ...companySearch(q),
-    industry: industry && { equals: industry, mode: 'insensitive' },
-    country: country && { equals: country, mode: 'insensitive' },
+    industry: industry && { equals: escapePattern(industry), mode: 'insensitive' },
+    country: country && { equals: escapePattern(country), mode: 'insensitive' },
     managerId,
     ...(eventId ? { events: { some: { eventId } } } : {})
   };
@@ -166,7 +176,8 @@ export async function companyProfile(userId: string, companyId: string) {
               currency: true
             }
           },
-          contacts: { where: { contact: { archivedAt: null } }, select: { contactId: true } }
+          contacts: { where: { contact: { archivedAt: null } }, select: { contactId: true } },
+          _count: { select: { assignments: { where: { cancelledAt: null } }, payments: true } }
         }
       }
     }
@@ -174,8 +185,10 @@ export async function companyProfile(userId: string, companyId: string) {
   if (!company) throw new OperationError(404);
   return {
     ...withCompanyLogo(company),
-    events: company.events.map(({ event, ...participation }) => ({
+    events: company.events.map(({ event, _count, ...participation }) => ({
       ...participation,
+      holdsPackage: _count.assignments > 0,
+      hasPayments: _count.payments > 0,
       event: { ...event, startDate: isoDate(event.startDate), endDate: isoDate(event.endDate) }
     }))
   };
@@ -191,15 +204,14 @@ export async function listContacts(
   const member = await requireManager(db, userId);
   await requireCompany(db, member.organizationId, companyId);
   const where = { companyId, archivedAt: archived ? { not: null } : null };
-  const cursor =
-    after &&
-    (await db.companyContact.findFirst({ where: { ...where, id: after }, select: { id: true } }));
-  if (after && !cursor) throw new OperationError(409, 'Results changed. Reload and try again.');
+  const page = await afterRow(after, (id) =>
+    db.companyContact.findFirst({ where: { ...where, id }, select: { id: true } })
+  );
   return numberedPage(
     await db.companyContact.findMany({
       where,
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
-      ...(cursor ? { cursor, skip: 1 } : {}),
+      ...page,
       take: pageSize + 1,
       select: { ...contactIdentity, revision: true, archivedAt: true }
     })
@@ -227,7 +239,7 @@ export function saveCompany(
   if (new Set(emails).size !== emails.length)
     throw new OperationError(400, 'Use a different email address for each contact.');
   const nameKey = normalizedName(fields.name);
-  const websiteDomain = fields.website && new URL(fields.website).hostname.replace(/^www\./, '');
+  const domain = websiteDomain(fields.website);
   return workspaceTransaction(async (tx) => {
     const member = await requireManager(tx, userId);
     const organizationId = member.organizationId;
@@ -251,13 +263,13 @@ export function saveCompany(
 
     if (
       !allowDuplicate &&
-      (!prior || prior.normalizedName !== nameKey || prior.websiteDomain !== websiteDomain)
+      (!prior || prior.normalizedName !== nameKey || prior.websiteDomain !== domain)
     ) {
       const matches = await tx.company.findMany({
         where: {
           organizationId,
           id: prior ? { not: prior.id } : undefined,
-          OR: [{ normalizedName: nameKey }, ...(websiteDomain ? [{ websiteDomain }] : [])]
+          OR: [{ normalizedName: nameKey }, ...(domain ? [{ websiteDomain: domain }] : [])]
         },
         orderBy: { id: 'asc' },
         take: 10,
@@ -266,7 +278,7 @@ export function saveCompany(
       if (matches.length) return { saved: false as const, duplicates: matches };
     }
 
-    const data = { ...fields, whatsapp: phone, normalizedName: nameKey, websiteDomain };
+    const data = { ...fields, whatsapp: phone, normalizedName: nameKey, websiteDomain: domain };
     const select = { id: true, revision: true };
     const company = prior
       ? await tx.company.update({
@@ -402,15 +414,14 @@ export async function listRelationshipManagers(userId: string, query: unknown) {
       name: q ? { contains: escapePattern(q), mode: 'insensitive' } : undefined
     }
   };
-  const cursor =
-    after &&
-    (await db.membership.findFirst({ where: { ...where, id: after }, select: { id: true } }));
-  if (after && !cursor) throw new OperationError(409, 'Results changed. Reload and try again.');
+  const page = await afterRow(after, (id) =>
+    db.membership.findFirst({ where: { ...where, id }, select: { id: true } })
+  );
   const result = numberedPage(
     await db.membership.findMany({
       where,
       orderBy: [{ user: { name: 'asc' } }, { id: 'asc' }],
-      ...(cursor ? { cursor, skip: 1 } : {}),
+      ...page,
       take: pageSize + 1,
       select: { id: true, user: { select: { name: true } } }
     })

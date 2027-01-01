@@ -183,7 +183,6 @@ function NavDisclosure({
 
 function NavMainItem({ item, active }: { item: NavItem; active: boolean }) {
   const { setOpenMobile } = useSidebar();
-  const { guardNavigation } = useWorkspaceNavigation();
   const Icon = Icons[item.icon];
 
   return (
@@ -194,9 +193,6 @@ function NavMainItem({ item, active }: { item: NavItem; active: boolean }) {
             href={item.url}
             aria-label={item.title}
             aria-current={active ? 'page' : undefined}
-            onNavigate={(event) => {
-              if (guardNavigation(item.url)) event.preventDefault();
-            }}
           />
         }
         tooltip={item.title}

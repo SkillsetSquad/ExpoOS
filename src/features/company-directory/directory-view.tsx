@@ -1,7 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import Image from 'next/image';
 import Link from 'next/link';
 import { Icons } from '@/components/icons';
 import { PageHeader } from '@/components/layout/page-header';
@@ -17,7 +16,9 @@ import {
   TableHeader,
   TableRow
 } from '@/components/ui/table';
+import { CompanyLogo } from '@/features/companies/components/company-logo';
 import { listCompanies } from './api';
+import type { PagedResult } from '@/features/companies/components/types';
 import type { CompanySummary } from './types';
 import { CompanyFormSheet } from './company-form-sheet';
 
@@ -28,23 +29,21 @@ type Filters = {
   status: 'active' | 'archived' | 'all';
 };
 
+const noFilters: Filters = { q: '', industry: '', country: '', status: 'active' };
+
 const STATUS_OPTIONS = [
   { value: 'active', label: 'Active' },
   { value: 'archived', label: 'Archived' },
   { value: 'all', label: 'All' }
 ];
 
-export function DirectoryView() {
+/** `initial` is the server's unfiltered first page. */
+export function DirectoryView({ initial }: { initial: PagedResult<CompanySummary> }) {
   const router = useRouter();
-  const [filters, setFilters] = useState<Filters>({
-    q: '',
-    industry: '',
-    country: '',
-    status: 'active'
-  });
-  const [items, setItems] = useState<CompanySummary[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | undefined>();
-  const [loading, setLoading] = useState(true);
+  const [filters, setFilters] = useState<Filters>(noFilters);
+  const [items, setItems] = useState(initial.items);
+  const [nextCursor, setNextCursor] = useState(initial.nextCursor);
+  const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
@@ -72,14 +71,12 @@ export function DirectoryView() {
     }
   }, []);
 
-  // Initial + filter-change load with debounce on q
+  // Filter changes, debounced for typing. On mount it brings the server's page up to date, which
+  // Back can show from an older copy.
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
     const version = requestVersion.current;
     debounceRef.current = setTimeout(() => {
-      setLoading(true);
-      setItems([]);
-      setNextCursor(undefined);
       void load(filters, version).finally(() => {
         if (version === requestVersion.current) setLoading(false);
       });
@@ -89,10 +86,16 @@ export function DirectoryView() {
     };
   }, [filters, load]);
 
-  function set<K extends keyof Filters>(key: K, value: Filters[K]) {
+  function change(next: Filters) {
     requestVersion.current++;
     setLoading(true);
-    setFilters((prev) => ({ ...prev, [key]: value }));
+    setItems([]);
+    setNextCursor(undefined);
+    setFilters(next);
+  }
+
+  function set<K extends keyof Filters>(key: K, value: Filters[K]) {
+    change({ ...filters, [key]: value });
   }
 
   async function loadMore() {
@@ -162,14 +165,7 @@ export function DirectoryView() {
           />
         </div>
         {hasFilters && (
-          <Button
-            variant='ghost'
-            onClick={() => {
-              requestVersion.current++;
-              setLoading(true);
-              setFilters({ q: '', industry: '', country: '', status: 'active' });
-            }}
-          >
+          <Button variant='ghost' onClick={() => change(noFilters)}>
             Clear
           </Button>
         )}
@@ -229,20 +225,7 @@ export function DirectoryView() {
                   <TableRow key={co.id} className='group'>
                     <TableCell className='pl-4 py-2.5'>
                       <div className='flex items-center gap-2.5'>
-                        {co.logoUrl ? (
-                          <Image
-                            unoptimized
-                            src={co.logoUrl}
-                            alt=''
-                            width={32}
-                            height={32}
-                            className='size-8 rounded-md object-contain border bg-muted shrink-0'
-                          />
-                        ) : (
-                          <span className='size-8 rounded-md border bg-muted flex items-center justify-center shrink-0'>
-                            <Icons.building aria-hidden className='size-4 text-muted-foreground' />
-                          </span>
-                        )}
+                        <CompanyLogo url={co.logoUrl} />
                         <div className='min-w-0'>
                           <Link
                             href={'/admin/dashboard/companies/' + co.id}
@@ -289,20 +272,7 @@ export function DirectoryView() {
                   href={'/admin/dashboard/companies/' + co.id}
                   className='flex gap-3 rounded-xl border bg-card p-3 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
                 >
-                  {co.logoUrl ? (
-                    <Image
-                      unoptimized
-                      src={co.logoUrl}
-                      alt=''
-                      width={40}
-                      height={40}
-                      className='size-10 rounded-md object-contain border bg-muted shrink-0'
-                    />
-                  ) : (
-                    <span className='size-10 rounded-md border bg-muted flex items-center justify-center shrink-0'>
-                      <Icons.building aria-hidden className='size-4 text-muted-foreground' />
-                    </span>
-                  )}
+                  <CompanyLogo url={co.logoUrl} size='md' />
                   <div className='min-w-0 flex-1'>
                     <div className='flex items-center gap-1.5'>
                       <span className='font-semibold truncate'>{co.name}</span>

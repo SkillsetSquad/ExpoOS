@@ -1,7 +1,12 @@
 import 'server-only';
 import { Prisma } from '@prisma/expoos-client';
 import { z } from 'zod';
-import { audit, workspaceTransaction, type Transaction } from '@/features/workspace/data';
+import {
+  audit,
+  workspaceSnapshot,
+  workspaceTransaction,
+  type Transaction
+} from '@/features/workspace/data';
 import { input, recordId } from '@/features/workspace/validation';
 import { OperationError } from '@/server/entrypoint-policy';
 import { requireCompany, requireCompanyEventAccess } from './access';
@@ -20,7 +25,7 @@ const assignment = z.object({ assignmentId: recordId, revision: z.int().nonnegat
 const delivery = assignment.extend({ deliverableId: recordId, completed: z.int().nonnegative() });
 
 export function listAssignments(userId: string, eventId: string, companyId: string) {
-  return workspaceTransaction(async (tx) => {
+  return workspaceSnapshot(async (tx) => {
     const { member } = await requireCompanyEventAccess(tx, userId, eventId);
     await requireCompany(tx, member.organizationId, companyId);
     await requireParticipation(tx, companyId, eventId);
@@ -146,6 +151,26 @@ export async function confirmAgreement(
   return row.id;
 }
 
+/** Releases the units and freezes delivery progress. The caller checks who may do this. */
+export async function cancelAgreement(
+  tx: Transaction,
+  actor: { id: string; name: string; email: string },
+  { id, eventId, companyId, name }: { id: string; eventId: string; companyId: string; name: string }
+) {
+  await tx.sponsorshipAssignment.update({
+    where: { id },
+    data: { cancelledAt: new Date(), revision: { increment: 1 } }
+  });
+  await audit(tx, {
+    actor,
+    eventId,
+    targetId: companyId,
+    targetLabel: name,
+    action: 'company.package_cancelled',
+    details: { assignmentId: id }
+  });
+}
+
 export function changeAssignment(
   userId: string,
   eventId: string,
@@ -166,8 +191,9 @@ export function changeAssignment(
     if (!row) throw new OperationError(404);
     await requireCompany(tx, member.organizationId, row.companyId, progress);
     if (row.cancelledAt || row.revision !== data.revision) return stale();
-    const entry = { actor: member.user, eventId, targetId: row.companyId, targetLabel: row.name };
-    if (progress) {
+    if (!progress) {
+      await cancelAgreement(tx, member.user, row);
+    } else {
       const item = await tx.sponsorshipDelivery.findFirst({
         where: { id: data.deliverableId, assignmentId: row.id }
       });
@@ -179,7 +205,10 @@ export function changeAssignment(
         data: { completed: data.completed }
       });
       await audit(tx, {
-        ...entry,
+        actor: member.user,
+        eventId,
+        targetId: row.companyId,
+        targetLabel: row.name,
         action: 'company.delivery_updated',
         details: {
           assignmentId: row.id,
@@ -188,17 +217,11 @@ export function changeAssignment(
           completed: data.completed
         }
       });
-    } else {
-      await audit(tx, {
-        ...entry,
-        action: 'company.package_cancelled',
-        details: { assignmentId: row.id }
+      await tx.sponsorshipAssignment.update({
+        where: { id: row.id },
+        data: { revision: { increment: 1 } }
       });
     }
-    await tx.sponsorshipAssignment.update({
-      where: { id: row.id },
-      data: { revision: { increment: 1 }, ...(!progress && { cancelledAt: new Date() }) }
-    });
     return { saved: true };
   });
 }

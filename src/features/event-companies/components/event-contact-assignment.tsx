@@ -4,27 +4,10 @@ import * as React from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { apiClient, apiRequest } from '@/lib/api-client';
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-interface ContactItem {
-  id: string;
-  name: string;
-  email?: string;
-  title?: string;
-}
-
-interface ContactsPage {
-  items: ContactItem[];
-  nextCursor?: string | null;
-}
-
-// ---------------------------------------------------------------------------
-// Props
-// ---------------------------------------------------------------------------
+import { usePagedList } from '@/features/companies/components/use-paged-list';
+import { listContacts } from '@/features/company-directory/api';
+import { ApiError } from '@/lib/api-client';
+import { assignEventContacts } from '../api';
 
 export interface EventContactAssignmentProps {
   eventId: string;
@@ -34,105 +17,80 @@ export interface EventContactAssignmentProps {
   onSaved: () => void;
 }
 
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
+export function EventContactAssignment(props: EventContactAssignmentProps) {
+  const { revision, onSaved } = props;
+  const [panelOpen, setPanelOpen] = React.useState(false);
+  // The revision the last save produced. Until the parent catches up, its data is out of date.
+  const [savedRevision, setSavedRevision] = React.useState<number | null>(null);
+  const locked = savedRevision !== null && revision < savedRevision;
 
-export function EventContactAssignment({
+  return (
+    <div className='space-y-3'>
+      {panelOpen ? (
+        <AssignmentForm
+          {...props}
+          onStored={(stored) => {
+            setSavedRevision(stored);
+            setPanelOpen(false);
+            onSaved();
+          }}
+          onCancel={() => setPanelOpen(false)}
+        />
+      ) : (
+        // Locked means the parent's refresh failed, so offer it again before editing.
+        <Button
+          type='button'
+          variant='outline'
+          onClick={locked ? onSaved : () => setPanelOpen(true)}
+        >
+          {locked ? 'Retry refresh' : 'Assign contacts'}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** Mounted only while open, so each opening starts from the latest assignments. */
+function AssignmentForm({
   eventId,
   companyId,
   revision,
   assignedContactIds,
-  onSaved
-}: EventContactAssignmentProps) {
-  // Panel open/close
-  const [panelOpen, setPanelOpen] = React.useState(false);
-
-  // Contact list state
-  const [contacts, setContacts] = React.useState<ContactItem[]>([]);
-  const [nextCursor, setNextCursor] = React.useState<string | null>(null);
-  const [listLoading, setListLoading] = React.useState(false);
-  const [listError, setListError] = React.useState<string | null>(null);
-
-  // Search filter (client-side)
-  const [search, setSearch] = React.useState('');
-
-  // Selected IDs — initialise from prop; persisted across Load more
-  const [selectedIds, setSelectedIds] = React.useState<Set<string>>(
-    () => new Set(assignedContactIds)
-  );
-
-  // Submit state
-  const [submitPending, setSubmitPending] = React.useState(false);
-  const [submitError, setSubmitError] = React.useState<string | null>(null);
-
-  // #2 — snapshot of revision and IDs captured at open time, so a stale prop
-  // cannot silently corrupt a concurrent save.
-  const [openRevision, setOpenRevision] = React.useState(revision);
-
-  // #2 — after a successful save, record the minimum revision the parent must
-  // reach before the editor can be reopened. Derived from the POST response so
-  // it is exact, not dependent on a referential-equality check of a prop array
-  // that the parent recreates on every render.
-  const [minSavedRevision, setMinSavedRevision] = React.useState<number | null>(null);
-  // locked = parent hasn't yet refreshed its revision past our last save.
-  const locked = minSavedRevision !== null && revision < minSavedRevision;
-  // panelStale = the revision prop advanced while the panel was already open,
-  // i.e. a concurrent writer saved; disable Save and prompt the user to reopen.
-  const panelStale = panelOpen && revision !== openRevision;
-
-  // -------------------------------------------------------------------------
-  // Fetch a page of contacts
-  // -------------------------------------------------------------------------
-
+  onSaved,
+  onStored,
+  onCancel
+}: EventContactAssignmentProps & {
+  onStored: (revision: number) => void;
+  onCancel: () => void;
+}) {
   const fetchPage = React.useCallback(
-    async (cursor?: string | null) => {
-      setListLoading(true);
-      setListError(null);
-      try {
-        const params = new URLSearchParams({ companyId });
-        if (cursor) params.set('after', cursor);
-        const page = await apiClient<ContactsPage>(`/companies/contacts?${params.toString()}`);
-        setContacts((prev) => (cursor ? [...prev, ...page.items] : page.items));
-        setNextCursor(page.nextCursor ?? null);
-      } catch (err) {
-        setListError(err instanceof Error ? err.message : 'Failed to load contacts.');
-      } finally {
-        setListLoading(false);
-      }
-    },
+    (after?: string) => listContacts(companyId, after),
     [companyId]
   );
+  const contacts = usePagedList(fetchPage);
+  const loaded = contacts.items ?? [];
+  const loading = contacts.loadingMore || (contacts.items === null && !contacts.error);
 
-  // -------------------------------------------------------------------------
-  // Handlers
-  // -------------------------------------------------------------------------
+  const [search, setSearch] = React.useState('');
+  const [selectedIds, setSelectedIds] = React.useState(() => new Set(assignedContactIds));
+  // The revision the selection was made against, so a later change cannot be overwritten.
+  const [openRevision] = React.useState(revision);
+  const stale = revision !== openRevision;
+  const [submitPending, setSubmitPending] = React.useState(false);
+  const [submitError, setSubmitError] = React.useState('');
+  const searchId = React.useId();
 
-  function handleOpen() {
-    // #2 — snapshot revision and IDs at the moment the editor opens so the
-    // submit always sends the values that were current when the user started.
-    setOpenRevision(revision);
-    setSelectedIds(new Set(assignedContactIds));
-    setContacts([]);
-    setNextCursor(null);
-    setSubmitError(null);
-    setSearch('');
-    setPanelOpen(true);
-    void fetchPage(null);
-  }
-
-  function handleCancel() {
-    setPanelOpen(false);
-  }
+  const query = search.trim().toLowerCase();
+  const filtered = query
+    ? loaded.filter((c) =>
+        [c.name, c.email, c.title].some((value) => value?.toLowerCase().includes(query))
+      )
+    : loaded;
 
   function handleToggle(id: string) {
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
+      if (!next.delete(id)) next.add(id);
       return next;
     });
   }
@@ -140,204 +98,139 @@ export function EventContactAssignment({
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setSubmitPending(true);
-    setSubmitError(null);
+    setSubmitError('');
     try {
-      const res = await apiRequest(`/events/${eventId}/companies/assign-contacts`, {
-        method: 'POST',
-        body: JSON.stringify({
-          companyId,
-          // #2 — use the snapshot revision, not the live prop which may have
-          // advanced while the panel was open.
-          revision: openRevision,
-          contactIds: Array.from(selectedIds)
-        })
+      const saved = await assignEventContacts(eventId, {
+        companyId,
+        revision: openRevision,
+        contactIds: Array.from(selectedIds)
       });
-      // #2 — 409 means a concurrent writer already advanced the revision.
-      // Ask the parent to refresh now so the user can close and reopen with the
-      // latest data, then surface the error without closing or mutating selection.
-      if (res.status === 409) {
-        const text = await res.text().catch(() => '');
-        setSubmitError(
-          text ||
-            'This record was updated concurrently. Close the panel and reopen to get the latest data.'
-        );
-        onSaved();
-        return;
-      }
-      if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        throw new Error(text || `Server error ${res.status}`);
-      }
-      // #2 — read the new revision from the POST response so we can derive
-      // exactly when the parent has caught up, without relying on referential
-      // equality of an array prop that the parent recreates on every render.
-      const data = (await res.json()) as { revision: number };
-      setMinSavedRevision(data.revision);
-      setPanelOpen(false);
-      onSaved();
+      onStored(saved.revision);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Failed to save. Please try again.');
+      // Someone else saved first. Refresh now, so reopening the panel shows their change.
+      if (err instanceof ApiError && err.status === 409) onSaved();
     } finally {
       setSubmitPending(false);
     }
   }
 
-  // -------------------------------------------------------------------------
-  // Filtered contacts for display
-  // -------------------------------------------------------------------------
-
-  const filtered = React.useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return contacts;
-    return contacts.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        (c.email ?? '').toLowerCase().includes(q) ||
-        (c.title ?? '').toLowerCase().includes(q)
-    );
-  }, [contacts, search]);
-
-  // -------------------------------------------------------------------------
-  // Render
-  // -------------------------------------------------------------------------
-
-  const fieldsetId = React.useId();
-  const searchId = React.useId();
-
   return (
-    <div className='space-y-3'>
-      {/* Trigger */}
-      {!panelOpen && (
-        // #2 — when locked the parent's revision hasn't caught up to our last
-        // save yet (e.g. the refresh fetch failed). Show "Retry refresh" and
-        // let the user re-trigger the parent's onSaved fetch instead of opening
-        // the editor against stale data.
-        <Button type='button' variant='outline' onClick={locked ? onSaved : handleOpen}>
-          {locked ? 'Retry refresh' : 'Assign contacts'}
-        </Button>
-      )}
+    <form
+      onSubmit={handleSubmit}
+      aria-label='Assign contacts to company'
+      className='border-input bg-background space-y-4 rounded-lg border p-4'
+    >
+      <div className='space-y-1'>
+        <label htmlFor={searchId} className='text-foreground text-sm font-medium'>
+          Search contacts
+        </label>
+        <Input
+          id={searchId}
+          type='search'
+          placeholder='Name, email or title…'
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          autoComplete='off'
+        />
+      </div>
 
-      {/* Inline panel */}
-      {panelOpen && (
-        <form
-          onSubmit={handleSubmit}
-          aria-label='Assign contacts to company'
-          className='rounded-lg border border-input bg-background p-4 space-y-4'
-        >
-          {/* Search */}
-          <div className='space-y-1'>
-            <label htmlFor={searchId} className='text-sm font-medium text-foreground'>
-              Search contacts
-            </label>
-            <Input
-              id={searchId}
-              type='search'
-              placeholder='Name, email or title…'
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              autoComplete='off'
-            />
-          </div>
+      <fieldset className='m-0 space-y-2 border-0 p-0'>
+        <legend className='text-foreground mb-2 text-sm font-medium'>
+          Select contacts to assign
+        </legend>
 
-          {/* Contact list as accessible fieldset */}
-          <fieldset id={fieldsetId} className='space-y-2 border-0 p-0 m-0'>
-            <legend className='text-sm font-medium text-foreground mb-2'>
-              Select contacts to assign
-            </legend>
+        {contacts.error && (
+          <p role='alert' className='text-destructive text-sm'>
+            {contacts.error}{' '}
+            <Button type='button' variant='ghost' onClick={() => void contacts.reload()}>
+              Reload contacts
+            </Button>
+          </p>
+        )}
 
-            {listError && (
-              <p role='alert' className='text-sm text-destructive'>
-                {listError}{' '}
-                <Button type='button' variant='ghost' onClick={() => void fetchPage(null)}>
-                  Reload contacts
-                </Button>
-              </p>
-            )}
+        {!contacts.error && loaded.length === 0 && !loading && (
+          <p className='text-muted-foreground text-sm'>No contacts found for this company.</p>
+        )}
 
-            {!listError && contacts.length === 0 && !listLoading && (
-              <p className='text-sm text-muted-foreground'>No contacts found for this company.</p>
-            )}
+        {filtered.length === 0 && loaded.length > 0 && (
+          <p className='text-muted-foreground text-sm'>No contacts match your search.</p>
+        )}
 
-            {filtered.length === 0 && contacts.length > 0 && (
-              <p className='text-sm text-muted-foreground'>No contacts match your search.</p>
-            )}
+        {query && contacts.nextCursor && (
+          <p className='text-muted-foreground text-sm'>
+            Only the contacts loaded so far are searched. Load more to search the rest.
+          </p>
+        )}
 
-            <ul className='space-y-1 max-h-56 overflow-y-auto pr-1'>
-              {filtered.map((contact) => {
-                const checkId = `contact-check-${contact.id}`;
-                const checked = selectedIds.has(contact.id);
-                return (
-                  <li key={contact.id}>
-                    <label
-                      htmlFor={checkId}
-                      className='flex items-start gap-3 rounded-md px-2 py-1.5 cursor-pointer hover:bg-muted transition-colors pointer-coarse:min-h-11'
-                    >
-                      <input
-                        id={checkId}
-                        type='checkbox'
-                        checked={checked}
-                        onChange={() => handleToggle(contact.id)}
-                        className='mt-0.5 size-4 shrink-0 accent-primary'
-                      />
-                      <span className='flex flex-col text-sm leading-snug'>
-                        <span className='font-medium text-foreground'>{contact.name}</span>
-                        {(contact.title || contact.email) && (
-                          <span className='text-muted-foreground'>
-                            {[contact.title, contact.email].filter(Boolean).join(' · ')}
-                          </span>
-                        )}
+        <ul className='max-h-56 space-y-1 overflow-y-auto pr-1'>
+          {filtered.map((contact) => {
+            const checkId = `contact-check-${contact.id}`;
+            return (
+              <li key={contact.id}>
+                <label
+                  htmlFor={checkId}
+                  className='hover:bg-muted flex cursor-pointer items-start gap-3 rounded-md px-2 py-1.5 transition-colors pointer-coarse:min-h-11'
+                >
+                  <input
+                    id={checkId}
+                    type='checkbox'
+                    checked={selectedIds.has(contact.id)}
+                    onChange={() => handleToggle(contact.id)}
+                    className='accent-primary mt-0.5 size-4 shrink-0'
+                  />
+                  <span className='flex flex-col text-sm leading-snug'>
+                    <span className='text-foreground font-medium'>{contact.name}</span>
+                    {(contact.title || contact.email) && (
+                      <span className='text-muted-foreground'>
+                        {[contact.title, contact.email].filter(Boolean).join(' · ')}
                       </span>
-                    </label>
-                  </li>
-                );
-              })}
-            </ul>
+                    )}
+                  </span>
+                </label>
+              </li>
+            );
+          })}
+        </ul>
 
-            {/* Load more */}
-            {nextCursor && !listLoading && (
-              <Button
-                type='button'
-                variant='ghost'
-                onClick={() => fetchPage(nextCursor)}
-                className='mt-1'
-              >
-                Load more
-              </Button>
-            )}
+        {contacts.nextCursor && !loading && (
+          <Button
+            type='button'
+            variant='ghost'
+            onClick={() => void contacts.loadMore()}
+            className='mt-1'
+          >
+            Load more
+          </Button>
+        )}
 
-            {listLoading && (
-              <p className='text-sm text-muted-foreground' aria-live='polite'>
-                Loading…
-              </p>
-            )}
-          </fieldset>
+        {loading && (
+          <p className='text-muted-foreground text-sm' aria-live='polite'>
+            Loading…
+          </p>
+        )}
+      </fieldset>
 
-          {/* Submit error */}
-          {submitError && (
-            <p role='alert' aria-live='assertive' className='text-sm text-destructive'>
-              {submitError}
-            </p>
-          )}
-
-          {/* #2 — the revision prop advanced while the panel was open: a
-              concurrent writer saved. Block submit and ask the user to reopen. */}
-          {panelStale && !submitError && (
-            <p role='status' className='text-sm text-muted-foreground'>
-              This panel is out of date. Cancel and reopen to edit the latest data.
-            </p>
-          )}
-
-          {/* Actions */}
-          <div className='flex items-center gap-2 pt-1'>
-            <Button type='submit' disabled={submitPending || panelStale}>
-              {submitPending ? 'Saving…' : 'Save'}
-            </Button>
-            <Button type='button' variant='outline' onClick={handleCancel} disabled={submitPending}>
-              Cancel
-            </Button>
-          </div>
-        </form>
+      {submitError && (
+        <p role='alert' aria-live='assertive' className='text-destructive text-sm'>
+          {submitError}
+        </p>
       )}
-    </div>
+
+      {stale && !submitError && (
+        <p role='status' className='text-muted-foreground text-sm'>
+          This panel is out of date. Cancel and reopen to edit the latest data.
+        </p>
+      )}
+
+      <div className='flex items-center gap-2 pt-1'>
+        <Button type='submit' disabled={submitPending || stale}>
+          {submitPending ? 'Saving…' : 'Save'}
+        </Button>
+        <Button type='button' variant='outline' onClick={onCancel} disabled={submitPending}>
+          Cancel
+        </Button>
+      </div>
+    </form>
   );
 }

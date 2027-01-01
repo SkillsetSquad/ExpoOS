@@ -79,7 +79,9 @@ const contactDetails = z.object({
 
 export const contactFields = contactDetails.extend(companyId.shape);
 export const contactUpdate = contactFields.extend({ contactId: recordId, revision });
-export const companyCreationContacts = z.object({ contacts: z.array(contactDetails).default([]) });
+export const companyCreationContacts = z.object({
+  contacts: z.array(contactDetails).max(100, 'Add up to 100 contacts at a time.').default([])
+});
 
 export const pageSize = 50;
 export const page = z.object({ after: recordId.optional() });

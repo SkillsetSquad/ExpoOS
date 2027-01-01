@@ -1,11 +1,13 @@
 import 'server-only';
+import type { Prisma } from '@prisma/expoos-client';
 import { getPrisma } from '@/server/db/prisma';
 import { OperationError } from '@/server/entrypoint-policy';
 import {
   audit,
   requireManager,
   workspaceTransaction,
-  type Database
+  type Database,
+  type Transaction
 } from '@/features/workspace/data';
 import { input } from '@/features/workspace/validation';
 import {
@@ -16,7 +18,7 @@ import {
   requireCompanyEventAccess,
   withCompanyLogo
 } from './access';
-import { companyPage, companyPageWhere, companySearch, numberedPage } from './directory';
+import { afterRow, companyPage, companyPageWhere, companySearch, numberedPage } from './directory';
 import {
   assignment,
   companySearchPage,
@@ -101,22 +103,25 @@ export async function eventCompanies(
             revision: true,
             _count: { select: { contacts: { where: { contact: { archivedAt: null } } } } }
           }
-        },
-        interactions: {
-          where: { eventId },
-          orderBy: { occurredAt: 'desc' },
-          take: 1,
-          select: { occurredAt: true }
         }
       }
     })
   );
+  // A nested `take: 1` would load every interaction and trim the list in memory.
+  const latest = await db.companyInteraction.groupBy({
+    by: ['companyId'],
+    where: { eventId, companyId: { in: result.items.map((company) => company.id) } },
+    _max: { occurredAt: true }
+  });
+  const lastInteraction = new Map(
+    latest.map(({ companyId, _max }) => [companyId, _max.occurredAt])
+  );
   return {
     ...result,
-    items: result.items.map(({ events, interactions, ...company }) => ({
+    items: result.items.map(({ events, ...company }) => ({
       ...withCompanyLogo(company, eventId),
       link: events[0],
-      lastInteractionAt: interactions[0]?.occurredAt ?? null
+      lastInteractionAt: lastInteraction.get(company.id) ?? null
     }))
   };
 }
@@ -226,17 +231,14 @@ export async function listInteractions(
   await requireCompany(db, member.organizationId, companyId);
   if (eventId) await requireParticipation(db, companyId, eventId);
   const where = { companyId, eventId };
-  const cursor =
-    after &&
-    (await db.companyInteraction.findFirst({
-      where: { ...where, id: after },
-      select: { id: true }
-    }));
+  const page = await afterRow(after, (id) =>
+    db.companyInteraction.findFirst({ where: { ...where, id }, select: { id: true } })
+  );
   return numberedPage(
     await db.companyInteraction.findMany({
       where,
       orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
-      ...(cursor ? { cursor, skip: 1 } : {}),
+      ...page,
       take: pageSize + 1,
       select: {
         id: true,
@@ -250,6 +252,24 @@ export async function listInteractions(
       }
     })
   );
+}
+
+export async function recordInteraction(
+  tx: Transaction,
+  actor: { id: string; name: string; email: string },
+  data: Omit<Prisma.CompanyInteractionUncheckedCreateInput, 'authorId' | 'authorName'>
+) {
+  const interaction = await tx.companyInteraction.create({
+    data: { ...data, authorId: actor.id, authorName: actor.name },
+    select: { id: true, occurredAt: true, authorName: true }
+  });
+  await audit(tx, {
+    action: 'company.interaction_logged',
+    actor,
+    eventId: data.eventId ?? undefined,
+    targetId: data.companyId
+  });
+  return interaction;
 }
 
 export function logInteraction(userId: string, body: unknown, eventId?: string) {
@@ -272,24 +292,12 @@ export function logInteraction(userId: string, body: unknown, eventId?: string) 
       }))
     )
       throw new OperationError(400, 'Select an eligible company contact.');
-    const interaction = await tx.companyInteraction.create({
-      data: {
-        ...fields,
-        companyId,
-        eventId,
-        contactId,
-        occurredAt: occurredAt ? new Date(occurredAt) : new Date(),
-        authorId: member.user.id,
-        authorName: member.user.name
-      },
-      select: { id: true, occurredAt: true, authorName: true }
-    });
-    await audit(tx, {
-      action: 'company.interaction_logged',
-      actor: member.user,
+    return recordInteraction(tx, member.user, {
+      ...fields,
+      companyId,
       eventId,
-      targetId: companyId
+      contactId,
+      occurredAt: occurredAt ? new Date(occurredAt) : new Date()
     });
-    return interaction;
   });
 }

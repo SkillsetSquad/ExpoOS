@@ -899,6 +899,8 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
     form.set('banner', image, 'banner.png');
     const saved = await createEventWithImages('owner', form);
     assert.equal(saved.revision, 0);
+    const entry = await db.auditEntry.findFirstOrThrow({ where: { action: 'event.created' } });
+    assert.partialDeepStrictEqual(entry.details, { logo: 'Uploaded', banner: 'Uploaded' });
     for (const kind of ['logo', 'banner']) {
       assert.equal(
         (await sharp(await readImage('owner', saved.id, kind)).metadata()).format,
@@ -1078,6 +1080,9 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
       );
       assert.equal(duplicate.saved, false);
       assert.equal((await listCompanies('owner', { q: '%', country: 'CZ' })).items.length, 0);
+      // Filters match the whole value, so wildcard characters are plain text.
+      assert.equal((await listCompanies('owner', { country: 'C_' })).items.length, 0);
+      assert.equal((await listCompanies('owner', { industry: '%' })).items.length, 0);
       assert.equal(
         (await listCompanies('owner', { q: 'https://ftmo.example', country: 'cz' })).items.length,
         1
@@ -1219,7 +1224,19 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
         status: 409
       });
       assert.equal((await eventCompanies('sales', dubai.id, {}, 'search')).items.length, 0);
-      assert.equal((await eventCompanies('sales', dubai.id, {}, 'list')).items.length, 1);
+      const [listed] = (await eventCompanies('sales', dubai.id, {}, 'list')).items as {
+        lastInteractionAt: Date | null;
+        logoUrl: string | null;
+      }[];
+      // Only this event's history counts, and the logo URL changes with each upload.
+      const [note] = (await listInteractions('sales', companyId, undefined, dubai.id)).items;
+      assert.deepEqual(
+        [listed?.lastInteractionAt, listed?.logoUrl],
+        [
+          note!.occurredAt,
+          `/api/companies/logo/${companyId}?eventId=${dubai.id}&v=${archived.revision}`
+        ]
+      );
       assert.equal((await companyProfile('owner', companyId)).events.length, 3);
       await assert.rejects(
         logInteraction('sales', { companyId, channel: 'NOTE', summary: 'After archive' }, dubai.id),
@@ -1259,6 +1276,17 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
       await saveParticipation('owner', id, { companyId, role: 'EXHIBITOR' });
       await saveParticipation('owner', other.id, { companyId, role: 'BOTH' });
       assert.equal((await eventCompanies('sales', id, {}, 'sponsors')).items.length, 0);
+      const payment = () => ({
+        companyId,
+        currency: 'USD',
+        amount: '50',
+        paidOn: '2027-01-01',
+        requestId: randomUUID()
+      });
+      await assert.rejects(recordSponsorshipPayment('owner', id, payment()), {
+        status: 409,
+        message: /package/
+      });
       assert.equal(
         (await eventCompanies('owner', other.id, {}, 'sponsors')).items[0]?.id,
         companyId
@@ -1364,14 +1392,28 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
         { status: 409 }
       );
       assert.equal(await db.sponsorshipPayment.count(), 0);
-      await edit({ ...fields, name: 'Unlimited', capacity: null });
-      const [first, last] = await catalogue();
-      const items = [last, first].map(({ id, revision }) => ({ packageId: id, revision }));
-      await editPackages('owner', id, 'reorder-packages', { items });
-      assert.equal((await catalogue())[0].remaining, null);
-      await assert.rejects(editPackages('owner', id, 'reorder-packages', { items }), {
-        status: 409
-      });
+      // Retrying a create with the same requestId does not make a second package.
+      const unlimitedOffer = {
+        ...fields,
+        name: 'Unlimited',
+        capacity: null,
+        requestId: randomUUID().replaceAll('-', '')
+      };
+      await edit(unlimitedOffer);
+      // The reply was lost, and the name was corrected before sending again.
+      await edit({ ...unlimitedOffer, name: 'Open' });
+      assert.deepEqual(
+        (await catalogue()).map((p) => p.name),
+        ['Changed', 'Open']
+      );
+      await assert.rejects(edit(unlimitedOffer), { status: 409 });
+      await assert.rejects(
+        edit({
+          ...fields,
+          benefits: Array.from({ length: 51 }, () => ({ label: 'VIP', quantity: 1, unit: '' }))
+        }),
+        { status: 400 }
+      );
       const snapshot = await listPackages('owner', id);
       const moveRef = (p: (typeof snapshot.items)[number]) => ({
         packageId: p.id,
@@ -1384,7 +1426,14 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
         catalogueVersion: snapshot.catalogueVersion
       };
       await editPackages('owner', id, 'reorder-packages', move);
-      assert.equal((await catalogue())[1].id, snapshot.items[0].id);
+      const moved = await catalogue();
+      assert.equal(moved[1].id, snapshot.items[0].id);
+      assert.equal(moved[0].remaining, null);
+      // Reordering leaves revisions alone, so open forms and proposals stay current.
+      assert.deepEqual(
+        moved.map((p) => p.revision),
+        [snapshot.items[1].revision, snapshot.items[0].revision]
+      );
       await assert.rejects(editPackages('owner', id, 'reorder-packages', move), { status: 409 });
       const reverse = await listPackages('owner', id);
       await editPackages('owner', id, 'reorder-packages', {
@@ -1400,7 +1449,13 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
         catalogueVersion: beforeMiddleChange.catalogueVersion
       };
       const middle = beforeMiddleChange.items[1];
-      await edit({ ...fields, packageId: middle.id, revision: middle.revision, name: 'Revised' });
+      await edit({
+        ...fields,
+        capacity: middle.capacity,
+        packageId: middle.id,
+        revision: middle.revision,
+        name: 'Revised'
+      });
       await assert.rejects(editPackages('owner', id, 'reorder-packages', spanningMove), {
         status: 409
       });
@@ -1408,7 +1463,7 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
         (await catalogue()).map((p) => p.id),
         beforeMiddleChange.items.map((p) => p.id)
       );
-      const unlimited = (await catalogue())[0];
+      const unlimited = (await catalogue()).find((p) => p.capacity === null)!;
       const large = {
         ...deal,
         packageId: unlimited.id,
@@ -1419,8 +1474,26 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
       };
       await Promise.all([assignPackage('owner', id, large), assignPackage('owner', id, large)]);
       assert.equal((await read()).total, '999998999999999999000.001');
-      assert.equal((await catalogue())[0].assigned, 999999);
+      assert.equal((await catalogue()).find((p) => p.id === unlimited.id)?.assigned, 999999);
       await assert.rejects(assignPackage('owner', id, { ...large, units: 1 }), { status: 409 });
+      // An exhibitor holding a package pays for it.
+      const receipt = await recordSponsorshipPayment('owner', id, payment());
+      const exhibitorLink = async () => {
+        const { events } = await companyProfile('owner', companyId);
+        const link = events.find((e) => e.event.id === id)!;
+        return [link.role, link.holdsPackage, link.hasPayments];
+      };
+      assert.deepEqual(await exhibitorLink(), ['EXHIBITOR', true, true]);
+      for (const held of (await listAssignments('owner', id, companyId)).items)
+        if (!held.cancelledAt)
+          await changeAssignment('owner', id, 'cancel-package', {
+            assignmentId: held.id,
+            revision: held.revision
+          });
+      assert.deepEqual(await exhibitorLink(), ['EXHIBITOR', false, true]);
+      // With the package gone there is nothing new to pay, but the money can still be returned.
+      await assert.rejects(recordSponsorshipPayment('owner', id, payment()), { status: 409 });
+      await recordSponsorshipPayment('owner', id, { ...payment(), receiptId: receipt.id });
       await assert.rejects(
         saveEvent(
           'owner',
@@ -1873,7 +1946,9 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
         (await salesOperation('sales', eventId, 'pipeline', {}, false)) as Pipeline;
       const { stages, reasons, people } = await get();
       assert.equal(stages.length, 8);
-      assert.equal(people[0].id, rep.id);
+      // Owners sell without a grant, alongside staff who have one.
+      const owner = await db.membership.findFirstOrThrow({ where: { userId: 'owner' } });
+      assert.deepEqual(people.map(({ id }) => id).toSorted(), [owner.id, rep.id].toSorted());
       await assert.rejects(salesOperation('sales', other.id, 'pipeline', {}, false), {
         status: 404
       });
@@ -1955,13 +2030,51 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
       await assert.rejects(post('upload', form), { status: 400 });
       form.set('file', new File(['%PDF-1.3'], 'proposal.pdf'));
       await post('upload', form);
+      await post('upload', form);
       const file = await db.salesAttachment.findFirstOrThrow();
+      // A reused request ID with other content must not report success.
+      await assert.rejects(post('note', { ...note, summary: 'Something else' }), { status: 409 });
+      form.set('file', new File(['%PDF-1.4'], 'proposal.pdf'));
+      await assert.rejects(post('upload', form), { status: 409 });
+      assert.equal(await db.salesAttachment.count(), 1);
+      await db.salesAttachment.createMany({
+        data: Array.from({ length: 19 }, () => ({
+          dealId: id,
+          requestId: randomUUID(),
+          name: 'filler.pdf',
+          mime: 'application/pdf',
+          data: new Uint8Array([1])
+        }))
+      });
+      form.set('requestId', randomUUID());
+      await assert.rejects(post('upload', form), { status: 400 });
+      await db.salesAttachment.deleteMany({ where: { name: 'filler.pdf' } });
+      await db.company.update({ where: { id: companyId }, data: { archivedAt: new Date() } });
+      await assert.rejects(post('move', { id, revision: 3, stageId: stages[0].id }), {
+        status: 409
+      });
+      await assert.rejects(post('upload', form), { status: 409 });
+      assert.deepEqual(await post('company', { ...prospect, name: 'Other', website: '' }), {
+        duplicates: [{ ...company, archived: true }]
+      });
+      await db.company.update({ where: { id: companyId }, data: { archivedAt: null } });
+      assert.equal(
+        await db.auditEntry.count({
+          where: { action: 'company.interaction_logged', targetId: companyId }
+        }),
+        1
+      );
+      assert.equal(
+        await db.auditEntry.count({ where: { action: 'sales.deal', targetLabel: null } }),
+        0
+      );
       await assert.rejects(salesOperation('owner', other.id, 'download', { id: file.id }, false), {
         status: 404
       });
       await post('save', {
         ...input,
         requestId: randomUUID(),
+        salespersonId: owner.id,
         proposal: null,
         value: '55',
         currency: 'EUR'
@@ -1984,11 +2097,22 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
       assert.equal(await db.sponsorshipAssignment.count(), 1);
       await post('confirm', { id, revision: 5 }, 'owner');
       assert.equal(await db.sponsorshipAssignment.count(), 2);
+      // Losing the deal releases its agreement, which Sales staff may not do.
+      const lose = { id, revision: 6, stageId: stages[7].id, reasonId: reasons[0].id };
+      const held = () => db.sponsorshipAssignment.count({ where: { cancelledAt: null } });
+      await assert.rejects(post('move', lose), { status: 403 });
+      assert.equal(await held(), 1);
+      await post('move', lose, 'owner');
+      assert.equal(await held(), 0);
+      assert.equal((await listPackages('owner', eventId)).items[0].remaining, 2);
       await db.eventGrant.updateMany({ where: { eventId }, data: { permission: 'CHECK_IN' } });
       await assert.rejects(get(), { status: 404 });
       const snapshot = (await salesOperation('owner', eventId, 'pipeline', {}, false)) as Pipeline;
-      assert.equal(snapshot.people.length, 0);
-      assert.equal(snapshot.deals[0].salespersonId, rep.id);
+      assert.deepEqual(
+        snapshot.people.map(({ id }) => id),
+        [owner.id]
+      );
+      assert.equal(snapshot.deals.find((item) => item.id === id)?.salespersonId, rep.id);
     }
   );
   database(

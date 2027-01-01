@@ -38,20 +38,30 @@ export async function findDeal({ tx, eventId }: Context, query: unknown) {
 }
 export async function logChange(
   { tx, actor, eventId }: Context,
-  dealId: string,
+  deal: { id: string; name: string },
   text: string,
   extra?: { requestId: string; interactionId: string }
 ) {
   await tx.salesActivity.create({
-    data: { author: actor.name, authorId: actor.id, dealId, text, ...extra }
+    data: { author: actor.name, authorId: actor.id, dealId: deal.id, text, ...extra }
   });
-  await audit(tx, { actor, eventId, targetId: dealId, action: 'sales.deal' });
+  await audit(tx, {
+    actor,
+    eventId,
+    targetId: deal.id,
+    targetLabel: deal.name,
+    action: 'sales.deal'
+  });
 }
 export function peopleWhere({ eventId, member }: Context) {
   return {
     organizationId: member.organizationId,
     removedAt: null,
     user: { disabled: false },
-    grants: { some: { eventId, permission: 'SALES' as const } }
+    // Owners and admins sell on every event without a grant, as their access does.
+    OR: [
+      { role: { in: ['OWNER' as const, 'ADMIN' as const] } },
+      { grants: { some: { eventId, permission: 'SALES' as const } } }
+    ]
   };
 }

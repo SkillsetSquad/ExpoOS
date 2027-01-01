@@ -260,7 +260,7 @@ An action that hides or changes a record asks first in a small centred dialog (`
 - The header holds the sidebar toggle, breadcrumbs, search and theme toggle.
 
 ### Pipeline Road (signature)
-A bordered panel with one column per stage (name, count, value) above a road line with one coloured stop per stage. The last stop is a flag: the event. Stops filter the leads list, or link to it from the dashboard. The selected column turns Cab Teal and its stop grows.
+A bordered panel with one column per stage (name, count, value) above a road line with one coloured stop per stage. The last stop is a flag: the event. Stops filter the leads list. The selected column turns Cab Teal and its stop grows.
 
 ### Sample Notice
 A marigold-tinted bar with an info icon at the top of any screen showing sample data.

@@ -1,4 +1,3 @@
-import Link from 'next/link';
 import { Icons } from '@/components/icons';
 import { cn } from '@/lib/utils';
 import type { Deal, Stage } from '@/features/sales/api';
@@ -11,26 +10,20 @@ const dots = [
   'bg-stage-booked'
 ];
 
-/**
- * The pipeline as a road to the event: one stop per stage. Stops filter the leads list when
- * `onSelect` is given, and otherwise link to it.
- */
+/** The pipeline as a road to the event: one stop per stage. Stops filter the leads list. */
 export function PipelineRoad({
   stages,
   leads,
   selected,
   onSelect,
-  onMove,
-  leadsPath
+  onMove
 }: {
   onMove?: (deal: Deal, stage: Stage) => void;
   stages: Stage[];
   leads: Deal[];
   selected?: string | null;
-} & (
-  | { onSelect: (stage: string | null) => void; leadsPath?: never }
-  | { leadsPath: string; onSelect?: never }
-)) {
+  onSelect: (stage: string | null) => void;
+}) {
   const style = { gridTemplateColumns: 'repeat(' + stages.length + ',minmax(8rem,1fr))' };
   return (
     <nav aria-label='Pipeline stages' className='bg-card overflow-x-auto rounded-xl border'>
@@ -62,25 +55,19 @@ export function PipelineRoad({
             );
             return (
               <li key={stage.id} className='min-w-0 max-w-64 break-words'>
-                {onSelect ? (
-                  <button
-                    type='button'
-                    aria-pressed={active}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={(e) => {
-                      const deal = leads.find((d) => d.id === e.dataTransfer.getData('text/plain'));
-                      if (deal) onMove?.(deal, stage);
-                    }}
-                    className={className}
-                    onClick={() => onSelect(active ? null : stage.id)}
-                  >
-                    {content}
-                  </button>
-                ) : (
-                  <Link className={className} href={`${leadsPath}?stageId=${stage.id}`}>
-                    {content}
-                  </Link>
-                )}
+                <button
+                  type='button'
+                  aria-pressed={active}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    const deal = leads.find((d) => d.id === e.dataTransfer.getData('text/plain'));
+                    if (deal) onMove?.(deal, stage);
+                  }}
+                  className={className}
+                  onClick={() => onSelect(active ? null : stage.id)}
+                >
+                  {content}
+                </button>
               </li>
             );
           })}

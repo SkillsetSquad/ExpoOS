@@ -7,3 +7,7 @@ export function normalizedName(name: string) {
       .trim() || name
   );
 }
+
+export function websiteDomain(website: string | null | undefined) {
+  return website ? new URL(website).hostname.replace(/^www\./, '') : null;
+}

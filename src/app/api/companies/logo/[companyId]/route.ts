@@ -5,12 +5,13 @@ import { defineRoute } from '@/server/entrypoints';
 import { ImageResult } from '@/server/entrypoint-policy';
 import { requireAppOrigin } from '@/server/request-origin';
 
-const logoQuery = z.object({ eventId: recordId.optional() });
+const logoQuery = z.object({ eventId: recordId.optional(), v: z.string().optional() });
 
 export const GET = defineRoute('signed-in', async ({ params, query }, identity) => {
   const companyId = input(recordId, params.companyId);
-  const { eventId } = input(logoQuery, query);
-  return new ImageResult(await companyLogo(identity.userId!, companyId, eventId), false);
+  const { eventId, v } = input(logoQuery, query);
+  // Only a versioned URL may be cached: the next logo gets a new one.
+  return new ImageResult(await companyLogo(identity.userId!, companyId, eventId), Boolean(v));
 });
 
 export const POST = defineRoute(

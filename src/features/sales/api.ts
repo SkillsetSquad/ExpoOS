@@ -1,4 +1,4 @@
-import { apiRequest } from '@/lib/api-client';
+import { apiClient } from '@/lib/api-client';
 export type Stage = { id: string; name: string; outcome: 'OPEN' | 'WON' | 'LOST' };
 export type Option = { id: string; name: string };
 export type Proposal = {
@@ -45,17 +45,15 @@ export type Details = {
   activity: { id: string; at: string; author: string; text: string }[];
   attachments: { id: string; name: string }[];
 };
-export type Company = { id: string; name: string; websiteDomain: string | null };
-export async function sales<T = { saved: true }>(
-  eventId: string,
-  operation: string,
-  body?: object
-): Promise<T> {
-  const r = await apiRequest(
+export type Company = {
+  id: string;
+  name: string;
+  websiteDomain: string | null;
+  archived?: boolean;
+};
+export function sales<T = { saved: true }>(eventId: string, operation: string, body?: object) {
+  return apiClient<T>(
     '/events/' + eventId + '/sales/' + operation,
     body ? { method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body) } : {}
   );
-  const data = await r.json();
-  if (!r.ok) throw new Error(data.error || 'Unable to load sales data.');
-  return data;
 }

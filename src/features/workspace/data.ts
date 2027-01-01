@@ -50,6 +50,13 @@ export async function workspaceTransaction<T>(
   }
 }
 
+/** A consistent view for reads. Unlike a write, it never conflicts, so nothing is retried. */
+export function workspaceSnapshot<T>(operation: (tx: Transaction) => Promise<T>): Promise<T> {
+  return getPrisma().$transaction(operation, {
+    isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead
+  });
+}
+
 export function activeMembership(db: Database, userId: string) {
   return db.membership.findFirst({
     where: { organizationId, userId, removedAt: null, user: { disabled: false } },

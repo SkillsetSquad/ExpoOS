@@ -1,6 +1,7 @@
-import { workspaceTransaction } from '@/features/workspace/data';
+import { workspaceSnapshot, workspaceTransaction } from '@/features/workspace/data';
 import { OperationError } from '@/server/entrypoint-policy';
 import { salesContext, type Context } from './context';
+import type { Pipeline } from './api';
 import { configure, pipeline } from './pipeline';
 import { addNote, details, download, upload } from './activity';
 import { linkCompany, newCompany, contacts, searchCompanies } from './companies';
@@ -33,9 +34,15 @@ export function salesOperation(
 ) {
   const handler = typeof operation === 'string' && (write ? writes : reads).get(operation);
   if (!handler) throw new OperationError(404);
-  return workspaceTransaction(async (tx) => {
+  const transaction = write ? workspaceTransaction : workspaceSnapshot;
+  return transaction(async (tx) => {
     // Keep timestamps unambiguous even with a non-UTC database session.
     await tx.$executeRaw`SET LOCAL TIME ZONE 'UTC'`;
     return handler(await salesContext(tx, userId, eventId), payload);
   });
+}
+
+/** For server-rendered pages; the same access check as the API. */
+export function salesPipeline(userId: string, eventId: string) {
+  return salesOperation(userId, eventId, 'pipeline', {}, false) as Promise<Pipeline>;
 }

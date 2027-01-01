@@ -1,8 +1,5 @@
 /** Shared types for the event-scoped Companies feature. No server imports. */
-
-export type CompanyRole = 'SPONSOR' | 'EXHIBITOR' | 'BOTH';
-
-export type InteractionChannel = 'NOTE' | 'EMAIL' | 'WHATSAPP' | 'CALL' | 'MEETING' | 'OTHER';
+import type { CompanyRole, ContactIdentity } from '@/features/companies/components/types';
 
 export interface EventCompanyListItem {
   id: string;
@@ -25,14 +22,6 @@ export interface SearchCompanyItem {
   link: { role: CompanyRole; revision: number } | null;
 }
 
-export interface EventCompanyContact {
-  id: string;
-  name: string;
-  title: string | null;
-  email: string | null;
-  whatsapp: string | null;
-}
-
 export interface EventCompanyDetail {
   role: CompanyRole;
   revision: number;
@@ -45,21 +34,5 @@ export interface EventCompanyDetail {
     logoUrl: string | null;
     archivedAt: string | null;
   };
-  contacts: EventCompanyContact[];
-}
-
-export interface CompanyInteraction {
-  id: string;
-  eventId: string | null;
-  contactId: string | null;
-  channel: InteractionChannel;
-  summary: string;
-  occurredAt: string;
-  createdAt: string;
-  authorName: string;
-}
-
-export interface PagedResult<T> {
-  items: T[];
-  nextCursor?: string;
+  contacts: ContactIdentity[];
 }

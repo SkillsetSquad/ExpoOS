@@ -1,5 +1,6 @@
 'use client';
 import {
+  useCallback,
   useEffect,
   useId,
   useRef,
@@ -18,9 +19,10 @@ import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { panelClass } from '@/features/workspace/components/form-styles';
 import { Field } from '@/features/workspace/components/forms';
-import { apiRequest } from '@/lib/api-client';
+import { ApiError } from '@/lib/api-client';
 import { today } from '@/lib/calendar';
-import { getSponsorship, listReceipts } from './api';
+import { usePagedList } from '@/features/companies/components/use-paged-list';
+import { getSponsorship, listReceipts, recordPayment } from './api';
 import type { EventLink, SponsorshipData, SponsorshipPayment } from './types';
 
 const currencyOptions = Intl.supportedValuesOf('currency').map((code) => ({
@@ -57,6 +59,9 @@ interface Props {
   onLedgerAdvance: () => void;
 }
 
+/** Sponsors pay, and so does an exhibitor who holds a package. */
+const takesPayments = (link: EventLink) => link.role !== 'EXHIBITOR' || link.holdsPackage;
+
 /** sessionStorage key scoped to the signed-in user and the specific company. */
 function ssKey(userId: string, companyId: string) {
   return `pp:${userId}:${companyId}`;
@@ -88,7 +93,8 @@ export function SponsorshipPanel({
 
   const key = ssKey(userId, companyId);
 
-  const sponsorEvents = events.filter((e) => e.role === 'SPONSOR' || e.role === 'BOTH');
+  // Money already received can be refunded even when no new payment can be taken.
+  const paymentEvents = events.filter((e) => takesPayments(e) || e.hasPayments);
 
   // ── Restore pending payment from sessionStorage on mount (page refresh / tab switch) ──
   // Only restores when the parent state is null (no payment already in progress).
@@ -191,37 +197,27 @@ export function SponsorshipPanel({
 
     setPendingPayment({ ...payment, status: 'sending', error: undefined });
     try {
-      const res = await apiRequest(`/events/${payment.eventId}/companies/record-payment`, {
-        method: 'POST',
-        body: JSON.stringify(payment.body)
-      });
-      if (!res.ok) {
-        const result = await res.json();
-        const message = (result as { error?: string }).error ?? 'Could not record payment.';
-        // A first-attempt 4xx is a definite rejection — clear sessionStorage.
-        if (res.status >= 400 && res.status < 500 && payment.status === 'sending') {
-          sessionStorage.removeItem(key);
-          setPendingPayment((current) =>
-            current?.body.requestId === payment.body.requestId
-              ? { ...current, status: 'rejected', error: message }
-              : current
-          );
-          return;
-        }
-        throw new Error(message);
-      }
+      await recordPayment(payment.eventId, payment.body);
       // ── Success: clear sessionStorage, advance ledger, let parent re-fetch ──
       sessionStorage.removeItem(key);
       setPendingPayment(null);
       setAddOpen(false);
       onLedgerAdvance();
     } catch (err) {
-      // Network / 5xx — keep sessionStorage so the user can retry.
+      // A first-attempt 4xx is a definite rejection. A retry's 4xx is not: the first attempt
+      // may have been recorded. Anything else keeps sessionStorage so the user can retry.
+      const rejected =
+        payment.status === 'sending' &&
+        err instanceof ApiError &&
+        err.status >= 400 &&
+        err.status < 500 &&
+        err.status !== 408;
+      if (rejected) sessionStorage.removeItem(key);
       setPendingPayment((current) =>
         current?.body.requestId === payment.body.requestId
           ? {
               ...current,
-              status: 'uncertain',
+              status: rejected ? 'rejected' : 'uncertain',
               error: err instanceof Error ? err.message : 'Could not record payment.'
             }
           : current
@@ -255,7 +251,7 @@ export function SponsorshipPanel({
           !pendingPayment &&
           !addOpen &&
           !companyArchived &&
-          sponsorEvents.length > 0 && (
+          paymentEvents.length > 0 && (
             <Button
               onClick={() => {
                 setDraft(null);
@@ -363,10 +359,10 @@ export function SponsorshipPanel({
         </div>
       )}
 
-      {addOpen && !pendingPayment && data && (
+      {addOpen && !companyArchived && !pendingPayment && data && (
         <PaymentForm
           companyId={companyId}
-          sponsorEvents={sponsorEvents}
+          paymentEvents={paymentEvents}
           draft={draft}
           onSubmitPayment={(payment) => void submitPending(payment)}
           onCancel={() => setAddOpen(false)}
@@ -437,13 +433,13 @@ export function SponsorshipPanel({
 
 function PaymentForm({
   companyId,
-  sponsorEvents,
+  paymentEvents,
   draft,
   onSubmitPayment,
   onCancel
 }: {
   companyId: string;
-  sponsorEvents: EventLink[];
+  paymentEvents: EventLink[];
   draft: PendingPayment | null;
   onSubmitPayment: (payment: PendingPayment) => void;
   onCancel: () => void;
@@ -463,73 +459,27 @@ function PaymentForm({
   const [currency, setCurrency] = useState(draft?.body.currency ?? '');
 
   // When an event is selected, default currency to that event's currency.
-  const selectedEvent = sponsorEvents.find((e) => e.event.id === selectedEventId);
-  const effectiveCurrency = currency || selectedEvent?.event.currency || '';
+  const eventChoices = paymentEvents.filter((e) => isRefund || takesPayments(e));
+  const eventCurrency = paymentEvents.find((e) => e.event.id === selectedEventId)?.event.currency;
+  const effectiveCurrency = currency || eventCurrency || '';
 
   // ── Receipt pagination (#3) ──
-  // Receipts are fetched lazily via GET when the refund toggle is on and both
-  // event and currency are selected. Results are scoped to the selected event
-  // and currency so they are automatically cleared when either changes.
-  const [receiptPage, setReceiptPage] = useState<{
-    scope: string;
-    items: SponsorshipPayment[];
-    nextCursor?: string;
-    error?: string;
-  }>();
-  const [receiptGeneration, setReceiptGeneration] = useState(0);
-  const [receiptLoadingScope, setReceiptLoadingScope] = useState('');
-  const receiptScope =
-    isRefund && selectedEventId && effectiveCurrency
-      ? JSON.stringify([companyId, selectedEventId, effectiveCurrency, receiptGeneration])
-      : '';
-  const currentReceipts = receiptPage?.scope === receiptScope ? receiptPage : undefined;
-  const receiptItems = currentReceipts?.items ?? [];
-  const receiptCursor = currentReceipts?.nextCursor;
-  const receiptError = currentReceipts?.error;
-  const receiptLoading =
-    Boolean(receiptScope && !currentReceipts) ||
-    Boolean(receiptScope && receiptScope === receiptLoadingScope);
-
-  useEffect(() => {
-    if (!receiptScope) return;
-    let cancelled = false;
-    listReceipts(selectedEventId, companyId, effectiveCurrency)
-      .then((page) => {
-        if (!cancelled) setReceiptPage({ ...page, scope: receiptScope });
-      })
-      .catch(() => {
-        if (!cancelled)
-          setReceiptPage({
-            scope: receiptScope,
-            items: [],
-            error: 'Could not load receipts for this event and currency.'
-          });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [receiptScope, selectedEventId, effectiveCurrency, companyId]);
-
-  async function loadMoreReceipts() {
-    if (!receiptCursor || receiptLoading) return;
-    setReceiptLoadingScope(receiptScope);
-    try {
-      const page = await listReceipts(selectedEventId, companyId, effectiveCurrency, receiptCursor);
-      setReceiptPage((current) =>
-        current?.scope === receiptScope
-          ? { ...page, scope: receiptScope, items: [...current.items, ...page.items] }
-          : current
-      );
-    } catch {
-      setReceiptPage((current) =>
-        current?.scope === receiptScope
-          ? { ...current, error: 'Could not load more receipts.' }
-          : current
-      );
-    } finally {
-      setReceiptLoadingScope((scope) => (scope === receiptScope ? '' : scope));
-    }
-  }
+  // Loaded only once the refund toggle is on and both event and currency are chosen.
+  // Changing either starts a new list.
+  const receiptsWanted = isRefund && !!selectedEventId && !!effectiveCurrency;
+  const fetchReceipts = useCallback(
+    (after?: string) =>
+      receiptsWanted
+        ? listReceipts(selectedEventId, companyId, effectiveCurrency, after)
+        : Promise.resolve({ items: [] as SponsorshipPayment[], nextCursor: undefined }),
+    [receiptsWanted, selectedEventId, companyId, effectiveCurrency]
+  );
+  const receipts = usePagedList(fetchReceipts, {
+    load: 'Could not load receipts for this event and currency.',
+    more: 'Could not load more receipts.'
+  });
+  const receiptItems = receipts.items ?? [];
+  const receiptLoading = receiptsWanted && receipts.items === null && !receipts.error;
 
   // The "previously selected receipt" fallback is only valid when the form is still
   // scoped to the same event and currency as the draft — otherwise the receiptId
@@ -587,7 +537,15 @@ function PaymentForm({
             checked={isRefund}
             onChange={(e) => {
               setIsRefund(e.target.checked);
-              setReceiptGeneration((value) => value + 1);
+              // An event that only has money to return cannot take a new payment.
+              const canPay = paymentEvents.some(
+                (link) => link.event.id === selectedEventId && takesPayments(link)
+              );
+              if (!e.target.checked && !canPay) {
+                setSelectedEventId('');
+                setCurrency('');
+                setReceiptId('');
+              }
             }}
             className='rounded'
           />
@@ -609,11 +567,10 @@ function PaymentForm({
               setCurrency('');
               // Clear any previously selected receipt — it belongs to the old event.
               setReceiptId('');
-              setReceiptGeneration((value) => value + 1);
             }}
             options={[
               { value: '', label: 'Select event…' },
-              ...sponsorEvents.map((ev) => ({ value: ev.event.id, label: ev.event.name }))
+              ...eventChoices.map((ev) => ({ value: ev.event.id, label: ev.event.name }))
             ]}
           />
         </div>
@@ -628,7 +585,6 @@ function PaymentForm({
               setCurrency(next);
               // Clear any previously selected receipt — it belongs to the old currency.
               setReceiptId('');
-              setReceiptGeneration((value) => value + 1);
             }}
           />
         </Field>
@@ -660,17 +616,17 @@ function PaymentForm({
             </label>
             {receiptLoading ? (
               <p className='text-sm text-muted-foreground'>Loading receipts…</p>
-            ) : receiptError ? (
+            ) : receipts.error ? (
               <div className='flex items-center gap-2'>
                 <p role='alert' className='text-sm text-destructive'>
-                  {receiptError}
+                  {receipts.error}
                 </p>
                 <Button
                   type='button'
                   variant='ghost'
                   onClick={() => {
-                    if (receiptCursor) void loadMoreReceipts();
-                    else setReceiptGeneration((value) => value + 1);
+                    if (receipts.nextCursor) void receipts.loadMore();
+                    else void receipts.reload();
                   }}
                 >
                   Retry
@@ -689,12 +645,12 @@ function PaymentForm({
                     No receipts for this event in {effectiveCurrency}.
                   </p>
                 )}
-                {receiptCursor && (
+                {receipts.nextCursor && (
                   <Button
                     type='button'
                     variant='ghost'
-                    disabled={receiptLoading}
-                    onClick={() => void loadMoreReceipts()}
+                    disabled={receipts.loadingMore}
+                    onClick={() => void receipts.loadMore()}
                   >
                     Load more receipts
                   </Button>

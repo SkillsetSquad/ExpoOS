@@ -15,8 +15,9 @@ import {
   TableHeader,
   TableRow
 } from '@/components/ui/table';
+import type { CompanyRole, PagedResult } from '@/features/companies/components/types';
 import { fetchEventCompanies } from '../api';
-import type { CompanyRole, EventCompanyListItem } from '../types';
+import type { EventCompanyListItem } from '../types';
 import { EventCompanyDetail } from './event-company-detail';
 import { LinkCompanyDialog } from './link-company-dialog';
 import { RoleBadge } from './role-badge';
@@ -68,6 +69,8 @@ interface Props {
   eventName: string;
   isManager: boolean;
   sponsors?: boolean;
+  /** The server's unfiltered first page. */
+  initial: PagedResult<EventCompanyListItem>;
 }
 
 function packageSummary(company: EventCompanyListItem) {
@@ -82,11 +85,16 @@ function status(company: EventCompanyListItem) {
   return company.link.assignments?.length ? 'Confirmed' : 'No package';
 }
 
-export function EventCompaniesView({ eventId, eventName, isManager, sponsors = false }: Props) {
-  const [companies, setCompanies] = useState<EventCompanyListItem[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | undefined>();
-  // Start in loading state; the fetch effect will clear it.
-  const [loading, setLoading] = useState(true);
+export function EventCompaniesView({
+  eventId,
+  eventName,
+  isManager,
+  sponsors = false,
+  initial
+}: Props) {
+  const [companies, setCompanies] = useState(initial.items);
+  const [nextCursor, setNextCursor] = useState(initial.nextCursor);
+  const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -173,6 +181,9 @@ export function EventCompaniesView({ eventId, eventName, isManager, sponsors = f
     );
   }
 
+  // Only the loaded pages are counted, so say when there are more.
+  const shown = companies.length + (nextCursor ? '+' : '');
+
   return (
     <main className='space-y-5 p-4 md:p-6'>
       <PageHeader
@@ -224,8 +235,8 @@ export function EventCompaniesView({ eventId, eventName, isManager, sponsors = f
           {loading
             ? 'Loading…'
             : sponsors
-              ? `${companies.length} sponsor${companies.length === 1 ? '' : 's'}`
-              : `${companies.length} compan${companies.length === 1 ? 'y' : 'ies'}`}
+              ? `${shown} sponsor${shown === '1' ? '' : 's'}`
+              : `${shown} compan${shown === '1' ? 'y' : 'ies'}`}
         </p>
         {search && (
           <Button

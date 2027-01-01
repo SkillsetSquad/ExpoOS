@@ -43,7 +43,12 @@ export default async function ActivityPage({
 
   return (
     <PageShell title='Activity' description={'Times shown in ' + timezone.replaceAll('_', ' ')}>
-      <form className='flex flex-wrap items-end gap-3' action={activityPath}>
+      {/* Keyed so that Clear, which only changes the URL, also resets the pickers. */}
+      <form
+        key={(action ?? '') + '|' + (eventId ?? '')}
+        className='flex flex-wrap items-end gap-3'
+        action={activityPath}
+      >
         <div className='space-y-1 text-sm'>
           <label htmlFor='activity-action' className='block'>
             Action

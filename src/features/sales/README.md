@@ -19,9 +19,9 @@ All operations use `/api/events/{eventId}/sales/{operation}`. The signed-in user
 | `company` | Name, website, optional contactName and contactEmail, role. Returns company or duplicates. Only owners and admins can set allowDuplicate. |
 | `link` | companyId and role. Existing roles are preserved. |
 | `save` | Send name, companyId, contactId, salespersonId, currency, value, expectedClose, dueLocal and proposal. Use null for absent optional values. Supply requestId on creation or id and revision for edits. |
-| `move` | id, revision, stageId and a reasonId when moving to Lost. |
+| `move` | id, revision, stageId and a reasonId when moving to Lost. Moving to Lost cancels a confirmed agreement, which needs an owner or admin. |
 | `note` | id, requestId, channel and summary. Also logs an event company interaction. |
-| `upload` | Multipart id, requestId and file. Supports PDF, JPEG and PNG up to 5 MB. |
+| `upload` | Multipart id, requestId and file. Supports PDF, JPEG and PNG up to 5 MB, at most 20 files per deal. |
 | `confirm` | Owner or admin. Send id and revision to confirm the saved proposal as a sponsorship agreement. |
 | `configure` | Owner or admin. Send version, ordered stages (open only), ordered reasons, and transfers mapping removed occupied stage IDs to retained stage IDs. Each entry has a name and an existing ID when editing. |
 

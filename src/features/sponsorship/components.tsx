@@ -178,6 +178,8 @@ function PackageEditor({
   const [benefits, setBenefits] = useState(offer?.benefits ?? []);
   const [deliverables, setDeliverables] = useState(offer?.deliverables ?? []);
   const [unlimited, setUnlimited] = useState(offer?.capacity === null);
+  // A new package takes this as its ID, so saving again after a lost reply cannot add a second.
+  const [requestId] = useState(() => crypto.randomUUID().replaceAll('-', ''));
   return (
     <form
       className={panelClass}
@@ -187,7 +189,7 @@ function PackageEditor({
         void store.save(
           'save-package',
           {
-            ...(offer && { packageId: offer.id, revision: offer.revision }),
+            ...(offer ? { packageId: offer.id, revision: offer.revision } : { requestId }),
             name: form.get('name'),
             description: form.get('description'),
             price: form.get('price'),
@@ -299,6 +301,8 @@ export function PackageCatalogue({
     onEditingChange(value !== undefined);
   };
   const [target, ask] = useState<Offer>();
+  // The latest copy of the package being edited, so that Reload brings a stale editor up to date.
+  const latest = editing && (store.data?.items.find((p) => p.id === editing.id) ?? editing);
   return (
     <section id='packages' className='mt-6 scroll-mt-24 space-y-4'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
@@ -308,7 +312,12 @@ export function PackageCatalogue({
         )}
       </div>
       {editing !== undefined ? (
-        <PackageEditor offer={editing} close={() => setEditing(undefined)} store={store} />
+        <PackageEditor
+          key={latest?.revision ?? 'new'}
+          offer={latest ?? null}
+          close={() => setEditing(undefined)}
+          store={store}
+        />
       ) : (
         <>
           <ErrorMessage store={store} />
@@ -478,6 +487,39 @@ function Agreement({
     </article>
   );
 }
+type Assignment = {
+  companyId: string;
+  packageId: string;
+  revision: number;
+  units: number;
+  unitPrice: string;
+  requestId: string;
+};
+
+/**
+ * The assignment still waiting for a reply, kept for the tab: closing the panel and assigning
+ * again would send a new requestId and could assign the package twice.
+ */
+function useUnansweredAssignment(key: string) {
+  const [pending, setPending] = useState<Assignment | undefined>(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(key) ?? 'null') ?? undefined;
+    } catch {
+      return undefined;
+    }
+  });
+  function remember(next?: Assignment) {
+    try {
+      if (next) sessionStorage.setItem(key, JSON.stringify(next));
+      else sessionStorage.removeItem(key);
+    } catch {
+      // Without storage the retry lasts only while the panel is open.
+    }
+    setPending(next);
+  }
+  return [pending, remember] as const;
+}
+
 export function CompanySponsorship({
   eventId,
   companyId,
@@ -499,14 +541,9 @@ export function CompanySponsorship({
     price: string;
     requestId: string;
   }>();
-  const [retry, setRetry] = useState<{
-    companyId: string;
-    packageId: string;
-    revision: number;
-    units: number;
-    unitPrice: string;
-    requestId: string;
-  }>();
+  const [retry, setRetry] = useUnansweredAssignment(
+    'sponsorship-assignment:' + eventId + ':' + companyId
+  );
   const [reviewMessage, setReviewMessage] = useState('');
   const offers = store.data?.items.filter((p) => !p.archived) ?? [];
   const offer = offers.find((p) => p.id === selected);
@@ -525,13 +562,19 @@ export function CompanySponsorship({
           {reviewMessage}
         </p>
       )}
+      {retry && !store.busy && (
+        <p role='alert' className='text-destructive text-sm'>
+          The last assignment got no reply. Retry it to make sure it was saved.
+        </p>
+      )}
       {retry && (
         <Button
           type='button'
           disabled={store.busy}
           onClick={() =>
             void store.save('assign-package', retry, reset, (status) => {
-              if (status === 409) setRetry(undefined);
+              // These say nothing was saved. Signing in again (401) must not drop the retry.
+              if ([400, 404, 409].includes(status)) setRetry(undefined);
             })
           }
         >

@@ -1,11 +1,5 @@
+import { roleLabels, type CompanyRole } from '@/features/companies/components/types';
 import { cn } from '@/lib/utils';
-import type { CompanyRole } from '../types';
-
-const roleLabels: Record<CompanyRole, string> = {
-  SPONSOR: 'Sponsor',
-  EXHIBITOR: 'Exhibitor',
-  BOTH: 'Sponsor + Exhibitor'
-};
 
 export function RoleBadge({ role, className }: { role: CompanyRole; className?: string }) {
   return (
@@ -19,9 +13,3 @@ export function RoleBadge({ role, className }: { role: CompanyRole; className?: 
     </span>
   );
 }
-
-export const roleOptions: { value: CompanyRole; label: string }[] = [
-  { value: 'EXHIBITOR', label: roleLabels.EXHIBITOR },
-  { value: 'SPONSOR', label: roleLabels.SPONSOR },
-  { value: 'BOTH', label: roleLabels.BOTH }
-];

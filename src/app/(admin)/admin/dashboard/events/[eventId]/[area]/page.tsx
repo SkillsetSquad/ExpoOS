@@ -2,6 +2,7 @@ import { notFound, redirect } from 'next/navigation';
 import { CheckInView } from '@/features/crm/components/checkin-view';
 import { LeadsView } from '@/features/crm/components/leads-view';
 import { OverviewView } from '@/features/crm/components/overview-view';
+import { salesPipeline } from '@/features/sales/service';
 import { enterEvent } from '@/features/workspace/access';
 import { EventSummary } from '@/features/workspace/components/event-summary';
 import { managedEvent } from '@/features/workspace/event-data';
@@ -34,17 +35,28 @@ export default async function EventWorkspacePage({ params }: EventPageProps) {
   const page = requireEventArea(area);
   const { user, event } = await enterEvent(eventId, page);
   switch (page) {
-    case 'overview':
+    case 'overview': {
+      const [pipeline, managed] = await Promise.all([
+        event.areas.includes('leads') ? salesPipeline(user.id, eventId) : null,
+        event.canManage ? managedEvent(eventId) : null
+      ]);
       return (
         <OverviewView
-          salesAccess={event.areas.includes('leads')}
+          pipeline={pipeline}
           name={user.name}
           eventId={eventId}
-          summary={event.canManage ? <EventSummary event={await managedEvent(eventId)} /> : null}
+          summary={managed && <EventSummary event={managed} />}
         />
       );
+    }
     case 'leads':
-      return <LeadsView eventId={eventId} key={eventId} />;
+      return (
+        <LeadsView
+          key={eventId}
+          eventId={eventId}
+          initialPipeline={await salesPipeline(user.id, eventId)}
+        />
+      );
     case 'companies':
       // The static /companies route takes routing priority; this branch is a safety redirect.
       redirect(`${dashboard}/events/${eventId}/companies`);

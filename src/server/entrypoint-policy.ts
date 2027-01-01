@@ -116,26 +116,28 @@ async function readBody(
   if (contentLength > limit) return { status: 413 };
 
   const reader = request.body.getReader();
-  const bytes = new Uint8Array(limit);
-  let offset = 0;
+  // Kept as they arrive: a buffer of the whole limit would cost megabytes for every request.
+  const chunks: Uint8Array[] = [];
+  let size = 0;
   try {
     for (;;) {
       const chunk = await reader.read();
       if (chunk.done) break;
-      if (offset + chunk.value.byteLength > limit) {
+      size += chunk.value.byteLength;
+      if (size > limit) {
         void reader.cancel().catch(() => {});
         return { status: 413 };
       }
-      bytes.set(chunk.value, offset);
-      offset += chunk.value.byteLength;
+      chunks.push(chunk.value);
     }
+    const bytes = Buffer.concat(chunks, size);
     if (multipart) {
-      const form = await new Response(bytes.subarray(0, offset), {
+      const form = await new Response(bytes, {
         headers: { 'Content-Type': request.headers.get('Content-Type')! }
       }).formData();
       return { body: form };
     }
-    const rawBody = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset));
+    const rawBody = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     const body: unknown = JSON.parse(rawBody);
     return { body, rawBody };
   } catch {

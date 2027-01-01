@@ -21,11 +21,20 @@ export function apiRequest(endpoint: string, options?: RequestInit): Promise<Res
   });
 }
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+  }
+}
+
+/** Sends a request and returns its JSON. A failure carries the server's own message. */
 export async function apiClient<T>(endpoint: string, options?: RequestInit): Promise<T> {
   const res = await apiRequest(endpoint, options);
-  if (!res.ok) {
-    throw new Error(`API error: ${res.status} ${res.statusText}`);
-  }
-
-  return res.json() as Promise<T>;
+  const data = await res.json().catch(() => null);
+  if (!res.ok || data === null)
+    throw new ApiError(data?.error ?? 'The request failed. Try again.', res.status);
+  return data as T;
 }

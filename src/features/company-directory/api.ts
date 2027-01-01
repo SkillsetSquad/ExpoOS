@@ -1,13 +1,12 @@
-// Browser-side wrappers for the Companies API routes.
-// GET requests use apiClient; POST mutations use apiRequest so the JSON error body is accessible.
-import { apiClient, apiRequest } from '@/lib/api-client';
-import type {
-  CompanySummary,
-  CompanyProfile,
-  Contact,
-  Interaction,
+// Browser-side wrappers for the Companies API routes. A failure carries the server's message.
+import type { Contact, Interaction, PagedResult } from '@/features/companies/components/types';
+import { apiClient } from '@/lib/api-client';
+import {
+  toSummaries,
+  type CompanySummary,
+  type CompanySummaryRaw,
+  type CompanyProfile,
   Manager,
-  PagedResult,
   SaveCompanyResult,
   SponsorshipData,
   SponsorshipPayment
@@ -15,18 +14,14 @@ import type {
 
 // ── Directory ──────────────────────────────────────────────────────────────
 
-type CompanySummaryRaw = Omit<CompanySummary, 'counts'> & { _count: CompanySummary['counts'] };
-
 export async function listCompanies(
   params: Record<string, string>
 ): Promise<PagedResult<CompanySummary>> {
-  const raw = await apiClient<PagedResult<CompanySummaryRaw>>(
-    '/companies/list?' + new URLSearchParams(params)
+  return toSummaries(
+    await apiClient<PagedResult<CompanySummaryRaw>>(
+      '/companies/list?' + new URLSearchParams(params)
+    )
   );
-  return {
-    ...raw,
-    items: raw.items.map(({ _count, ...co }) => ({ ...co, counts: _count }))
-  };
 }
 
 export function getCompanyProfile(companyId: string) {
@@ -77,17 +72,11 @@ export function listReceipts(eventId: string, companyId: string, currency: strin
 
 // ── Mutations ─────────────────────────────────────────────────────────────
 
-async function post<T>(path: string, body: unknown): Promise<T> {
-  const res = await apiRequest('/companies/' + path, {
-    method: 'POST',
-    body: JSON.stringify(body)
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error((data as { error?: string }).error ?? 'Request failed.');
-  return data as T;
+function post<T>(path: string, body: unknown) {
+  return apiClient<T>('/companies/' + path, { method: 'POST', body: JSON.stringify(body) });
 }
 
-export async function saveCompany(
+export function saveCompany(
   body: Record<string, unknown>,
   logo?: File | null
 ): Promise<SaveCompanyResult> {
@@ -96,10 +85,10 @@ export async function saveCompany(
     const form = new FormData();
     form.set('details', JSON.stringify(body));
     form.set('logo', logo);
-    const res = await apiRequest('/companies/create-with-logo', { method: 'POST', body: form });
-    const data = await res.json();
-    if (!res.ok) throw new Error((data as { error?: string }).error ?? 'Request failed.');
-    return data as SaveCompanyResult;
+    return apiClient<SaveCompanyResult>('/companies/create-with-logo', {
+      method: 'POST',
+      body: form
+    });
   }
   return post<SaveCompanyResult>(body.companyId ? 'update' : 'create', body);
 }
@@ -130,17 +119,20 @@ export function logInteraction(body: Record<string, unknown>) {
   return post<{ id: string }>('log-interaction', body);
 }
 
-export async function uploadLogo(
-  companyId: string,
-  revision: number,
-  file: File | null
-): Promise<{ revision: number; logoUrl: string | null }> {
+export function recordPayment(eventId: string, body: object) {
+  return apiClient<SponsorshipPayment>(`/events/${eventId}/companies/record-payment`, {
+    method: 'POST',
+    body: JSON.stringify(body)
+  });
+}
+
+export function uploadLogo(companyId: string, revision: number, file: File | null) {
   const form = new FormData();
   form.set('revision', String(revision));
   if (file) form.set('file', file);
   else form.set('remove', '1');
-  const res = await apiRequest('/companies/logo/' + companyId, { method: 'POST', body: form });
-  const data = await res.json();
-  if (!res.ok) throw new Error((data as { error?: string }).error ?? 'Logo upload failed.');
-  return data as { revision: number; logoUrl: string | null };
+  return apiClient<{ revision: number; logoUrl: string | null }>('/companies/logo/' + companyId, {
+    method: 'POST',
+    body: form
+  });
 }

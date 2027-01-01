@@ -1,7 +1,12 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { audit, workspaceTransaction, type Transaction } from '@/features/workspace/data';
+import {
+  audit,
+  workspaceSnapshot,
+  workspaceTransaction,
+  type Transaction
+} from '@/features/workspace/data';
 import { input, recordId } from '@/features/workspace/validation';
 import { OperationError } from '@/server/entrypoint-policy';
 import { requireCompanyEventAccess } from './access';
@@ -24,7 +29,9 @@ function catalogueVersion(rows: { id: string; revision: number; position: number
     .digest('hex');
 }
 const label = z.string().trim().min(1).max(160);
-const lines = z.array(z.object({ label, quantity, unit: z.string().trim().max(60).default('') }));
+const lines = z
+  .array(z.object({ label, quantity, unit: z.string().trim().max(60).default('') }))
+  .max(50, 'Use up to 50 lines in each list.');
 const fields = z.object({
   name: label,
   description: z.string().trim().max(4000).default(''),
@@ -34,7 +41,9 @@ const fields = z.object({
   benefits: lines,
   deliverables: lines
 });
-const save = z.union([fields.extend(version.shape).strict(), fields.strict()]);
+const changedPackage = fields.extend(version.shape).strict();
+// A new package takes the sender's requestId as its ID, so a retry cannot make a second one.
+const newPackage = fields.extend({ requestId: recordId.optional() }).strict();
 
 export const lineOrder = {
   orderBy: { position: 'asc' },
@@ -51,7 +60,7 @@ export async function packageStock(tx: Transaction, eventId: string, packageId?:
 }
 
 export function listPackages(userId: string, eventId: string) {
-  return workspaceTransaction(async (tx) => {
+  return workspaceSnapshot(async (tx) => {
     const { event } = await requireCompanyEventAccess(tx, userId, eventId);
     const rows = await tx.sponsorshipPackage.findMany({
       where: { eventId },
@@ -97,63 +106,49 @@ export function editPackages(userId: string, eventId: string, operation: string,
         orderBy: [{ position: 'asc' }, { id: 'asc' }],
         select: { id: true, revision: true, position: true }
       });
-      if (typeof body === 'object' && body !== null && 'source' in body) {
-        const data = input(move, body);
-        if (catalogueVersion(current) !== data.catalogueVersion) return stale();
-        const source = current.find((row) => row.id === data.source.packageId);
-        const target = current.find((row) => row.id === data.target.packageId);
-        if (
-          !source ||
-          !target ||
-          source.id === target.id ||
-          source.position !== data.source.position ||
-          target.position !== data.target.position ||
-          source.revision !== data.source.revision ||
-          target.revision !== data.target.revision
-        )
-          return stale();
-        const down = source.position < target.position;
-        await packages.updateMany({
-          where: {
-            eventId,
-            position: down
-              ? { gt: source.position, lte: target.position }
-              : { gte: target.position, lt: source.position }
-          },
-          data: { position: { increment: down ? -1 : 1 }, revision: { increment: 1 } }
-        });
-        await packages.update({
-          where: { id: source.id },
-          data: { position: target.position, revision: { increment: 1 } }
-        });
-      } else {
-        const { items } = input(z.object({ items: z.array(version) }), body);
-        const index = new Map(current.map((row) => [row.id, row]));
-        if (index.size !== items.length) return stale();
-        for (const [position, { packageId, revision }] of items.entries()) {
-          const row = index.get(packageId);
-          if (!row || row.revision !== revision) return stale();
-          index.delete(packageId);
-          if (row.position !== position)
-            await packages.update({
-              where: { id: row.id },
-              data: { position, revision: { increment: 1 } }
-            });
-        }
-      }
+      const data = input(move, body);
+      if (catalogueVersion(current) !== data.catalogueVersion) return stale();
+      const source = current.find((row) => row.id === data.source.packageId);
+      const target = current.find((row) => row.id === data.target.packageId);
+      if (
+        !source ||
+        !target ||
+        source.id === target.id ||
+        source.position !== data.source.position ||
+        target.position !== data.target.position ||
+        source.revision !== data.source.revision ||
+        target.revision !== data.target.revision
+      )
+        return stale();
+      // Only positions change. A new revision would make open forms and sales proposals stale.
+      const down = source.position < target.position;
+      await packages.updateMany({
+        where: {
+          eventId,
+          position: down
+            ? { gt: source.position, lte: target.position }
+            : { gte: target.position, lt: source.position }
+        },
+        data: { position: { increment: down ? -1 : 1 } }
+      });
+      await packages.update({ where: { id: source.id }, data: { position: target.position } });
       await audit(tx, { ...entry, action: 'package.reordered', targetId: eventId });
     } else {
       const data =
         operation === 'archive-package'
           ? input(version.extend({ archived: z.boolean() }), body)
-          : input(save, body);
-      const previous =
-        'packageId' in data
-          ? await packages.findFirst({ where: { id: data.packageId, eventId } })
-          : null;
+          : typeof body === 'object' && body !== null && 'packageId' in body
+            ? input(changedPackage, body)
+            : input(newPackage, body);
+      const requestId = 'requestId' in data ? data.requestId : undefined;
+      const id = 'packageId' in data ? data.packageId : requestId;
+      const previous = id ? await packages.findFirst({ where: { id, eventId } }) : null;
       if ('packageId' in data) {
         if (!previous) throw new OperationError(404);
         if (previous.revision !== data.revision) return stale();
+      } else if (previous && previous.revision !== 0) {
+        // Someone has changed the package since the first attempt made it.
+        return stale();
       }
       if ('archived' in data) {
         if (!previous) throw new OperationError(404);
@@ -197,6 +192,7 @@ export function editPackages(userId: string, eventId: string, operation: string,
           : await packages.create({
               data: {
                 ...values,
+                id: requestId,
                 eventId,
                 position: await packages.count({ where: { eventId } }),
                 lines: { create }

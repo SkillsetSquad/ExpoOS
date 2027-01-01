@@ -11,6 +11,7 @@ import {
   type ReactNode
 } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
+import { useTopLoader } from 'nextjs-toploader';
 import { navGroups } from '@/config/nav-config';
 import type { NavGroup } from '@/types';
 import {
@@ -35,7 +36,6 @@ type Nav = {
   homePath: string;
   guardRef: { current: SwitchGuard | null };
   navigate: (path: string) => void;
-  guardNavigation: (path: string) => boolean;
 };
 
 const WorkspaceNavigation = createContext<Nav>({
@@ -45,8 +45,7 @@ const WorkspaceNavigation = createContext<Nav>({
   eventId: undefined,
   homePath: workspaceHome,
   guardRef: { current: null },
-  navigate: () => {},
-  guardNavigation: () => false
+  navigate: () => {}
 });
 
 export function useSwitchGuard(guard: SwitchGuard | null): void {
@@ -92,6 +91,7 @@ export function WorkspaceNavigationProvider({
 
   const guardRef = useRef<SwitchGuard | null>(null);
   const router = useRouter();
+  const progress = useTopLoader();
   const [pending, setPending] = useState<{ path: string; guard: SwitchGuard } | null>(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -108,14 +108,39 @@ export function WorkspaceNavigationProvider({
     },
     [guardNavigation, router, path]
   );
+  // Every in-app link (sidebar, logo, page buttons) passes through here, so a new link
+  // cannot skip the unsaved-changes question. Browser Back and Forward cannot be held this way.
+  useEffect(() => {
+    function hold(click: MouseEvent) {
+      if (!guardRef.current || click.button !== 0) return;
+      if (click.metaKey || click.ctrlKey || click.shiftKey || click.altKey) return;
+      const link = (click.target as Element).closest<HTMLAnchorElement>('a[href]');
+      if (!link || link.target === '_blank' || link.hasAttribute('download')) return;
+      const url = new URL(link.href);
+      // Leaving the app unloads the page, which the form's own warning covers.
+      if (url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
+      const target = url.pathname + url.search;
+      if (target === location.pathname + location.search) return;
+      click.preventDefault();
+      guardNavigation(target);
+    }
+    window.addEventListener('click', hold, true);
+    return () => window.removeEventListener('click', hold, true);
+  }, [guardNavigation]);
+  // The progress bar starts on the click itself, so stop it when the person does not leave.
+  function stay() {
+    setPending(null);
+    progress.done();
+  }
   async function saveAndNavigate() {
     if (!pending || savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
     try {
       const saved = await pending.guard.save();
+      if (!saved) return stay();
       setPending(null);
-      if (saved) router.push(pending.path);
+      router.push(pending.path);
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -183,8 +208,7 @@ export function WorkspaceNavigationProvider({
         eventId: event?.id,
         homePath,
         guardRef,
-        navigate,
-        guardNavigation
+        navigate
       }}
     >
       {children}
@@ -195,7 +219,7 @@ export function WorkspaceNavigationProvider({
           onSave={() => void saveAndNavigate()}
           onDiscard={discardAndNavigate}
           onStay={() => {
-            if (!savingRef.current) setPending(null);
+            if (!savingRef.current) stay();
           }}
         />
       )}

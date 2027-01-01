@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { apiRequest } from '@/lib/api-client';
+import { ApiError, apiClient } from '@/lib/api-client';
 
 export type Line = { label: string; quantity: number; unit: string };
 export type Terms = {
@@ -23,33 +23,16 @@ export type Deal = Omit<Terms, 'deliverables'> &
   };
 type Catalogue = { currency: string; catalogueVersion: string; items: Offer[] };
 
-class RequestError extends Error {
-  constructor(
-    message: string,
-    readonly definitive: boolean,
-    readonly status: number
-  ) {
-    super(message);
-  }
+function request<T>(eventId: string, path: string, body?: object) {
+  return apiClient<T>(
+    '/events/' + eventId + '/companies/' + path,
+    body && { method: 'POST', body: JSON.stringify(body) }
+  );
 }
 
-async function request<T>(eventId: string, path: string, body?: object): Promise<T> {
-  const response = await apiRequest(
-    '/events/' + eventId + '/companies/' + path,
-    body ? { method: 'POST', body: JSON.stringify(body) } : {}
-  );
-  const data = await response.json();
-  if (!response.ok)
-    throw new RequestError(
-      data.error || 'Could not update sponsorship.',
-      response.status >= 400 &&
-        response.status < 500 &&
-        response.status !== 408 &&
-        response.status !== 429,
-      response.status
-    );
-  return data;
-}
+/** The server turned the request down, so sending it again cannot have saved anything. */
+const definitive = ({ status }: ApiError) =>
+  status >= 400 && status < 500 && status !== 408 && status !== 429;
 
 export function useSponsorship(eventId: string, companyId?: string, currency?: string) {
   const [data, setData] = useState<Catalogue & { deals: Deal[] }>();
@@ -83,7 +66,7 @@ export function useSponsorship(eventId: string, companyId?: string, currency?: s
       try {
         await request(eventId, path, body);
       } catch (e) {
-        if (e instanceof RequestError && e.definitive) rejected?.(e.status);
+        if (e instanceof ApiError && definitive(e)) rejected?.(e.status);
         throw e;
       }
       done?.();

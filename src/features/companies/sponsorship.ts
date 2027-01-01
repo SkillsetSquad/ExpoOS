@@ -1,11 +1,16 @@
 import 'server-only';
 import { Prisma } from '@prisma/expoos-client';
-import { audit, requireManager, workspaceTransaction } from '@/features/workspace/data';
+import {
+  audit,
+  requireManager,
+  workspaceSnapshot,
+  workspaceTransaction
+} from '@/features/workspace/data';
 import { input } from '@/features/workspace/validation';
 import { getPrisma } from '@/server/db/prisma';
 import { OperationError } from '@/server/entrypoint-policy';
 import { requireCompany, requireCompanyEventAccess } from './access';
-import { numberedPage } from './directory';
+import { afterRow, numberedPage } from './directory';
 import { requireParticipation } from './participation';
 import { pageSize, paymentFields, receiptQuery } from './validation';
 
@@ -35,21 +40,18 @@ export async function sponsorshipRevenue(
   after?: string,
   eventId?: string
 ) {
-  return workspaceTransaction(async (db) => {
+  return workspaceSnapshot(async (db) => {
     const member = await requireManager(db, userId);
     await requireCompany(db, member.organizationId, companyId);
     if (eventId) await requireParticipation(db, companyId, eventId);
     const where = { companyId, eventId };
-    const cursor =
-      after &&
-      (await db.sponsorshipPayment.findFirst({
-        where: { ...where, id: after },
-        select: { id: true }
-      }));
+    const page = await afterRow(after, (id) =>
+      db.sponsorshipPayment.findFirst({ where: { ...where, id }, select: { id: true } })
+    );
     const rows = await db.sponsorshipPayment.findMany({
       where,
       orderBy: [{ paidOn: 'desc' }, { id: 'desc' }],
-      ...(cursor ? { cursor, skip: 1 } : {}),
+      ...page,
       take: pageSize + 1,
       select: paymentView
     });
@@ -75,17 +77,13 @@ export async function sponsorshipReceipts(userId: string, eventId: string, query
   await requireCompany(db, member.organizationId, companyId);
   await requireParticipation(db, companyId, eventId);
   const where = { companyId, eventId, currency, receiptId: null };
-  const cursor =
-    after &&
-    (await db.sponsorshipPayment.findFirst({
-      where: { ...where, id: after },
-      select: { id: true }
-    }));
-  if (after && !cursor) throw new OperationError(409, 'Results changed. Reload and try again.');
+  const page = await afterRow(after, (id) =>
+    db.sponsorshipPayment.findFirst({ where: { ...where, id }, select: { id: true } })
+  );
   const rows = await db.sponsorshipPayment.findMany({
     where,
     orderBy: [{ paidOn: 'desc' }, { id: 'desc' }],
-    ...(cursor ? { cursor, skip: 1 } : {}),
+    ...page,
     take: pageSize + 1,
     select: paymentView
   });
@@ -124,8 +122,14 @@ export function recordSponsorshipPayment(userId: string, eventId: string, body: 
     if (company.archivedAt)
       throw new OperationError(409, 'Restore this company before recording a payment.');
     const link = await requireParticipation(tx, companyId, eventId);
-    if (link.role === 'EXHIBITOR')
-      throw new OperationError(409, 'Only sponsorship links can record sponsorship payments.');
+    // Exhibitors pay for packages. Money already received stays refundable without one, such as
+    // after a lost deal releases the package.
+    if (
+      link.role === 'EXHIBITOR' &&
+      !receiptId &&
+      !(await tx.sponsorshipAssignment.count({ where: { ...key, cancelledAt: null } }))
+    )
+      throw new OperationError(409, 'Assign this exhibitor a package before recording a payment.');
     if (receiptId) {
       const receipt = await tx.sponsorshipPayment.findFirst({
         where: { ...key, id: receiptId, receiptId: null },

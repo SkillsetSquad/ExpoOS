@@ -71,8 +71,13 @@ function DuplicatesDialog({
               {d.websiteDomain && (
                 <p className='text-muted-foreground truncate text-xs'>{d.websiteDomain}</p>
               )}
+              {d.archived && (
+                <p className='text-muted-foreground text-xs'>
+                  Archived. An owner or admin must restore it first.
+                </p>
+              )}
             </div>
-            <Button type='button' onClick={() => onUseExisting(d)}>
+            <Button type='button' disabled={d.archived} onClick={() => onUseExisting(d)}>
               Use this
             </Button>
           </li>
