@@ -17,7 +17,16 @@ const schema = JSON.stringify(
 const scopedPrisma = new AsyncLocalStorage<PrismaClient>();
 
 function createPrisma(connectionString: string) {
-  return new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+  return new PrismaClient({
+    adapter: new PrismaPg({
+      connectionString,
+      // The adapter sends and reads timestamps as UTC clock time, so each session must be UTC.
+      // Elsewhere, times the database fills in itself read back shifted by its offset.
+      onConnect: async (client) => {
+        await client.query("SET TIME ZONE 'UTC'");
+      }
+    })
+  });
 }
 
 export async function withPrisma<T>(

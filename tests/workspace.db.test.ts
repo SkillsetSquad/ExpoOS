@@ -1436,6 +1436,12 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
     await assert.rejects(change(12, 'approve', {}, 'owner'), { status: 409 });
   });
 
+  database('timestamps the database fills in read back as the same instant', async (db) => {
+    // Without this a server outside UTC reads them shifted by its offset.
+    const [row] = await db.$queryRaw<{ at: Date }[]>`SELECT CURRENT_TIMESTAMP AS at`;
+    assert.ok(Math.abs(row.at.getTime() - Date.now()) < 60_000, row.at.toISOString());
+  });
+
   database(
     'custom packages preserve agreements, enforce inventory and scope fulfillment',
     async (db) => {
