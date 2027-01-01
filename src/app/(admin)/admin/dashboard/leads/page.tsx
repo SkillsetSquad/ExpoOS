@@ -1,5 +1,5 @@
 import { redirectToEventArea } from '@/features/workspace/access';
-import { stageIds } from '@/features/crm/data/sample';
+import { recordId } from '@/features/workspace/validation';
 
 export default async function LeadsPage({
   searchParams
@@ -7,7 +7,7 @@ export default async function LeadsPage({
   searchParams: Promise<{ stage?: string | string[] }>;
 }) {
   const { stage } = await searchParams;
-  const validStage = stageIds.find((candidate) => candidate === stage);
+  const validStage = recordId.safeParse(stage).data;
   await redirectToEventArea(
     'leads',
     validStage ? new URLSearchParams({ stage: validStage }) : undefined

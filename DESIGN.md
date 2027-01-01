@@ -203,7 +203,7 @@ The same roles with new values: background `#0e1c1e`, card `#132628`, foreground
 
 A collapsible sidebar (16rem, 2.375rem icon rail, 18rem sheet on phones) sits on the Cab Teal canvas. The page is an inset panel with an 8px margin, a 56px header and one scroller; below the medium breakpoint the panel goes edge to edge.
 
-Page content has 16px padding (24px from medium) and 16px vertical rhythm. The dashboard splits follow-ups and check-in 2:1 from the extra-large breakpoint. Check-in is a centred column (max 48rem) with a sticky search and filter bar. Tables become stacked cards below medium. The pipeline keeps five equal columns at every width, switching to short labels and short money on phones. Auth is two equal halves from large; on phones the teal half becomes a banner.
+Page content has 16px padding (24px from medium) and 16px vertical rhythm. The dashboard splits follow-ups and check-in 2:1 from the extra-large breakpoint. Check-in is a centred column (max 48rem) with a sticky search and filter bar. Tables become stacked cards below medium. The pipeline has one stop per open stage. Scroll horizontally on phones. Show totals separately for each currency and keep Won and Lost in the closed drawer. Auth is two equal halves from large; on phones the teal half becomes a banner.
 
 On coarse pointers, buttons and inputs grow from 36px to 44px (large from 40px to 48px), and the desk search from 48px to 56px.
 

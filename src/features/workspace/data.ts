@@ -146,7 +146,9 @@ export async function workspaceEvents(
         startDate: isoDate(event.startDate),
         endDate: isoDate(event.endDate),
         logoUrl: imageUrl(event, 'logo'),
-        areas: canAccessCompanies ? areas : areas.filter((area) => area !== 'companies')
+        areas: canAccessCompanies
+          ? areas
+          : areas.filter((area) => area !== 'companies' && area !== 'leads')
       };
     })
     .filter((event) => event.areas.length > 0);

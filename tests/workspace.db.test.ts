@@ -1,4 +1,6 @@
 // Runs against a real PostgreSQL database and is skipped without TEST_DATABASE_URL.
+import { salesOperation } from '@/features/sales/service';
+import type { Pipeline } from '@/features/sales/api';
 import { randomUUID } from 'node:crypto';
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -837,7 +839,7 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
     const list = async () => workspaceEvents((await activeMembership(db, 'editor'))!);
     assert.deepEqual(
       (await list()).map((e) => e.areas),
-      [['overview', 'leads', 'check-in'], ['check-in']]
+      [['overview', 'check-in'], ['check-in']]
     );
     await assert.rejects(saveEvent('editor', { ...draft, revision: 0, managerId: null }, a.id), {
       status: 403
@@ -1848,4 +1850,310 @@ function assertAllSucceeded(results: PromiseSettledResult<unknown>[]) {
     });
     await assert.rejects(acceptInvitation('late', expired), { status: 409 });
   });
+  database(
+    'sales CRM isolates events and keeps deal outcomes, inventory, and payments independent',
+    async (db) => {
+      await createOwner(db);
+      const draft = { name: 'Expo', startDate: null, endDate: null };
+      const { id: eventId } = await saveEvent('owner', draft);
+      const other = await saveEvent('owner', { ...draft, name: 'Other' });
+      await db.event.update({ where: { id: eventId }, data: { timezone: 'Asia/Kolkata' } });
+      await createUser(db, 'sales');
+      const rep = await db.membership.create({
+        data: {
+          organizationId,
+          userId: 'sales',
+          role: 'STAFF',
+          grants: { create: { eventId, permission: 'SALES' } }
+        }
+      });
+      const post = (op: string, data: unknown, user = 'sales') =>
+        salesOperation(user, eventId, op, data, true);
+      const get = async () =>
+        (await salesOperation('sales', eventId, 'pipeline', {}, false)) as Pipeline;
+      const { stages, reasons, people } = await get();
+      assert.equal(stages.length, 8);
+      assert.equal(people[0].id, rep.id);
+      await assert.rejects(salesOperation('sales', other.id, 'pipeline', {}, false), {
+        status: 404
+      });
+      const prospect = {
+        name: 'Prospect',
+        website: 'example.org',
+        contactName: 'Sam',
+        contactEmail: 'sam@example.org',
+        role: 'BOTH'
+      };
+      const { company } = (await post('company', prospect)) as { company: { id: string } };
+      const companyId = company.id;
+      assert.deepEqual(await post('company', { ...prospect, name: 'Other', website: '' }), {
+        duplicates: [company]
+      });
+      await assert.rejects(post('company', { ...prospect, allowDuplicate: true }), { status: 403 });
+      const contact = await db.companyContact.findFirstOrThrow();
+      await editPackages('owner', eventId, 'save-package', {
+        name: 'Gold',
+        currency: 'USD',
+        price: '120',
+        capacity: 2,
+        benefits: [],
+        deliverables: []
+      });
+      const offer = (await listPackages('owner', eventId)).items[0];
+      const input = {
+        companyId,
+        contactId: contact.id,
+        name: 'Sponsor',
+        currency: 'USD',
+        value: '0',
+        salespersonId: rep.id,
+        expectedClose: '2027-02-01',
+        dueLocal: '2027-01-01T10:30',
+        proposal: { packageId: offer.id, revision: offer.revision, units: 2, unitPrice: '99.995' },
+        requestId: randomUUID()
+      };
+      const { id } = (await post('save', input)) as { id: string };
+      await post('save', input);
+      await assert.rejects(post('save', { ...input, name: 'Changed terms' }), { status: 409 });
+      assert.equal((await get()).deals.length, 1);
+      const deal = (await get()).deals[0];
+      assert.equal(deal.dueAt, '2027-01-01T05:00:00.000Z');
+      assert.equal(deal.value, '199.99');
+      assert.equal(await db.sponsorshipAssignment.count(), 0);
+      await assert.rejects(post('move', { id, revision: 0, stageId: stages[7].id }), {
+        status: 400
+      });
+      await post('move', { id, revision: 0, stageId: stages[7].id, reasonId: reasons[0].id });
+      assert.equal((await get()).deals[0].dueAt, null);
+      await assert.rejects(post('move', { id, revision: 0, stageId: stages[0].id }), {
+        status: 409
+      });
+      await post('move', { id, revision: 1, stageId: stages[0].id });
+      await post('move', { id, revision: 2, stageId: stages[6].id });
+      assert.equal(await db.sponsorshipPayment.count(), 0);
+      assert.equal(await db.sponsorshipAssignment.count(), 0);
+      await assert.rejects(post('confirm', { id, revision: 3 }), { status: 403 });
+      await Promise.all([1, 2].map(() => post('confirm', { id, revision: 3 }, 'owner')));
+      assert.equal(await db.sponsorshipAssignment.count(), 1);
+      assert.equal(await db.sponsorshipPayment.count(), 0);
+      await recordSponsorshipPayment('owner', eventId, {
+        requestId: randomUUID(),
+        companyId,
+        currency: 'USD',
+        amount: '5',
+        paidOn: '2027-01-01'
+      });
+      assert.equal((await get()).deals[0].stageId, stages[6].id);
+      const note = { id, requestId: randomUUID(), channel: 'CALL', summary: 'Discussed terms' };
+      await post('note', note);
+      await post('note', note);
+      assert.equal(await db.companyInteraction.count(), 1);
+      const form = new FormData();
+      form.set('id', id);
+      form.set('requestId', randomUUID());
+      form.set('file', new File(['bad'], 'fake.pdf'));
+      await assert.rejects(post('upload', form), { status: 400 });
+      form.set('file', new File(['%PDF-1.3'], 'proposal.pdf'));
+      await post('upload', form);
+      const file = await db.salesAttachment.findFirstOrThrow();
+      await assert.rejects(salesOperation('owner', other.id, 'download', { id: file.id }, false), {
+        status: 404
+      });
+      await post('save', {
+        ...input,
+        requestId: randomUUID(),
+        proposal: null,
+        value: '55',
+        currency: 'EUR'
+      });
+      const config = { version: 0, stages: stages.slice(1, 6), reasons, transfers: {} };
+      await assert.rejects(post('configure', config), { status: 403 });
+      await assert.rejects(post('configure', config, 'owner'), { status: 400 });
+      await post('configure', { ...config, transfers: { [stages[0].id]: stages[1].id } }, 'owner');
+      assert.equal((await get()).deals[0].stageId, stages[1].id);
+      const agreement = await db.sponsorshipAssignment.findFirstOrThrow();
+      await changeAssignment('owner', eventId, 'cancel-package', {
+        assignmentId: agreement.id,
+        revision: agreement.revision
+      });
+      await assert.rejects(post('confirm', { id, revision: 3 }, 'owner'), { status: 409 });
+      await assert.rejects(post('confirm', { id, revision: 4 }, 'owner'), { status: 400 });
+      assert.equal(await db.sponsorshipAssignment.count(), 1);
+      await post('save', { ...input, id, revision: 4, dueLocal: null });
+      await assert.rejects(post('confirm', { id, revision: 3 }, 'owner'), { status: 409 });
+      assert.equal(await db.sponsorshipAssignment.count(), 1);
+      await post('confirm', { id, revision: 5 }, 'owner');
+      assert.equal(await db.sponsorshipAssignment.count(), 2);
+      await db.eventGrant.updateMany({ where: { eventId }, data: { permission: 'CHECK_IN' } });
+      await assert.rejects(get(), { status: 404 });
+      const snapshot = (await salesOperation('owner', eventId, 'pipeline', {}, false)) as Pipeline;
+      assert.equal(snapshot.people.length, 0);
+      assert.equal(snapshot.deals[0].salespersonId, rep.id);
+    }
+  );
+  database(
+    'sales edits retain archived contacts and reminder instants, and hide unrelated email matches',
+    async (db) => {
+      await createOwner(db);
+      const { id: eventId } = await saveEvent('owner', {
+        name: 'Sales',
+        startDate: null,
+        endDate: null
+      });
+      const { id: otherId } = await saveEvent('owner', {
+        name: 'Other',
+        startDate: null,
+        endDate: null
+      });
+      await createUser(db, 'sales');
+      await db.membership.create({
+        data: {
+          organizationId,
+          userId: 'sales',
+          role: 'STAFF',
+          grants: { create: { eventId, permission: 'SALES' } }
+        }
+      });
+      await salesOperation(
+        'owner',
+        otherId,
+        'company',
+        {
+          name: 'Private Company',
+          role: 'EXHIBITOR',
+          contactName: 'Private',
+          contactEmail: 'private@example.org'
+        },
+        true
+      );
+      const result = (await salesOperation(
+        'sales',
+        eventId,
+        'company',
+        {
+          name: 'Visible Company',
+          role: 'EXHIBITOR',
+          contactName: 'Visible',
+          contactEmail: 'private@example.org'
+        },
+        true
+      )) as { company: { id: string } };
+      assert.ok(result.company.id);
+      const contact = await db.companyContact.findFirstOrThrow({
+        where: { companyId: result.company.id }
+      });
+      const base = {
+        companyId: result.company.id,
+        contactId: contact.id,
+        name: 'Deal',
+        requestId: randomUUID(),
+        salespersonId: null,
+        expectedClose: null,
+        currency: 'USD',
+        value: '10',
+        proposal: null,
+        dueLocal: '2027-06-01T08:30'
+      };
+      const { id } = (await salesOperation('sales', eventId, 'save', base, true)) as { id: string };
+      const reminder = await db.salesFollowUp.findFirstOrThrow({
+        where: { dealId: id, endedAt: null }
+      });
+      await db.companyContact.update({
+        where: { id: contact.id },
+        data: { archivedAt: new Date() }
+      });
+      await db.event.update({ where: { id: eventId }, data: { timezone: 'Asia/Kolkata' } });
+      const { dueLocal: _dueLocal, ...unchanged } = base;
+      await salesOperation(
+        'sales',
+        eventId,
+        'save',
+        { ...unchanged, id, revision: 0, name: 'Edited' },
+        true
+      );
+      const saved = await db.salesDeal.findUniqueOrThrow({ where: { id } });
+      const retained = await db.salesFollowUp.findFirstOrThrow({
+        where: { dealId: id, endedAt: null }
+      });
+      assert.equal(saved.contactId, contact.id);
+      assert.equal(retained.id, reminder.id);
+      assert.equal(retained.dueAt.getTime(), reminder.dueAt.getTime());
+    }
+  );
+  database(
+    'sales reminders, stage customization, and proposal edits retain historical terms',
+    async (db) => {
+      await createOwner(db);
+      const draft = { name: 'Sales', startDate: null, endDate: null };
+      const { id: e } = await saveEvent('owner', draft);
+      const { id: other } = await saveEvent('owner', { ...draft, name: 'Another' });
+      const post = (op: string, data: unknown, event = e) =>
+        salesOperation('owner', event, op, data, true);
+      const get = async (event = e) =>
+        (await salesOperation('owner', event, 'pipeline', {}, false)) as Pipeline;
+      const { company } = (await post('company', { name: 'Example Inc', role: 'EXHIBITOR' })) as {
+        company: { id: string };
+      };
+      const base = {
+        companyId: company.id,
+        name: 'Exhibitor',
+        requestId: randomUUID(),
+        contactId: null,
+        salespersonId: null,
+        expectedClose: null,
+        currency: 'USD',
+        value: '10',
+        proposal: null,
+        dueLocal: null
+      };
+      await assert.rejects(post('save', base, other), { status: 404 });
+      await post('link', { companyId: company.id, role: 'SPONSOR' }, other);
+      await post('save', base, other);
+      await db.event.update({ where: { id: e }, data: { timezone: 'America/New_York' } });
+      await assert.rejects(post('save', { ...base, dueLocal: '2027-03-14T02:30' }), {
+        status: 400
+      });
+      const pack = {
+        name: 'Silver',
+        price: '200',
+        currency: 'USD',
+        benefits: [],
+        deliverables: [],
+        capacity: 1
+      };
+      await editPackages('owner', e, 'save-package', pack);
+      const { id: packageId, revision } = (await listPackages('owner', e)).items[0];
+      const proposal = { packageId, revision, unitPrice: '180', units: 1 };
+      const { id } = (await post('save', { ...base, proposal, dueLocal: '2027-06-01T08:30' })) as {
+        id: string;
+      };
+      await editPackages('owner', e, 'save-package', {
+        ...pack,
+        packageId,
+        revision,
+        price: '250'
+      });
+      await post('save', { ...base, id, revision: 0, proposal, dueLocal: '2027-06-02T09:30' });
+      const { deals, stages, reasons } = await get();
+      assert.equal(deals[0].dueAt, '2027-06-02T13:30:00.000Z');
+      assert.equal(deals[0].proposal?.price, '200');
+      await assert.rejects(post('confirm', { id, revision: 1 }), { status: 409 });
+      await post('save', { ...base, id, revision: 1, proposal: { ...proposal, revision: 1 } });
+      assert.equal(await db.salesFollowUp.count({ where: { endedAt: null } }), 0);
+      assert.equal((await get()).deals[0].proposal?.price, '250');
+      const config = {
+        version: 0,
+        stages: [{ name: 'Incoming' }, ...stages.slice(0, 6).toReversed()],
+        reasons: [...reasons, { name: 'Other event' }]
+      };
+      await post('configure', config);
+      await assert.rejects(post('configure', config), { status: 409 });
+      assert.equal((await get()).stages[0].name, 'Incoming');
+      assert.equal((await get(other)).stages[0].name, 'New Lead');
+      const races = await Promise.allSettled(
+        stages.slice(1, 3).map((s) => post('move', { id, revision: 2, stageId: s.id }))
+      );
+      assert.equal(races.filter((x) => x.status === 'fulfilled').length, 1);
+    }
+  );
 });

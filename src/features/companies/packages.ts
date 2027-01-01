@@ -81,7 +81,7 @@ export function listPackages(userId: string, eventId: string) {
   });
 }
 
-export function stale() {
+export function stale(): never {
   throw new OperationError(409, 'Sponsorship details changed. Reload and try again.');
 }
 

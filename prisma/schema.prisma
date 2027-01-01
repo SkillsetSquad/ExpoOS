@@ -138,6 +138,9 @@ model EventImage {
 }
 
 model Event {
+  salesVersion Int @default(0)
+  stages SalesStage[]
+  reasons SalesLostReason[]
   id                 String      @id @default(cuid())
   slug               String      @unique
   status             EventStatus @default(DRAFT)
@@ -170,6 +173,7 @@ model Event {
 }
 
 model Membership {
+  salesDeals SalesDeal[]
   managedEvents Event[]
   managedCompanies Company[]
   id             String        @id @default(cuid())
@@ -306,6 +310,7 @@ model CompanyLogo {
 }
 
 model CompanyContact {
+  deals SalesDeal[]
   id           String                @id @default(cuid())
   companyId    String
   company      Company               @relation(fields: [companyId], references: [id])
@@ -323,6 +328,7 @@ model CompanyContact {
 }
 
 model CompanyEvent {
+  deals SalesDeal[]
   companyId    String
   eventId      String
   company      Company               @relation(fields: [companyId], references: [id])
@@ -350,6 +356,7 @@ model CompanyEventContact {
 }
 
 model CompanyInteraction {
+  salesActivity SalesActivity?
   id         String                    @id @default(cuid())
   companyId  String
   company    Company                   @relation(fields: [companyId], references: [id])
@@ -421,6 +428,7 @@ model SponsorshipLine {
 }
 
 model SponsorshipAssignment {
+  proposal SalesProposal?
   id              String                @id @default(cuid())
   eventId         String
   companyId       String
@@ -456,4 +464,115 @@ model SponsorshipDelivery {
   completed    BigInt                @default(0)
 
   @@unique([assignmentId, position])
+}
+
+enum SalesOutcome {
+  OPEN
+  WON
+  LOST
+}
+
+model SalesStage {
+  id       String @id @default(cuid())
+  eventId  String
+  event    Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  name     String
+  position Int
+  outcome  SalesOutcome @default(OPEN)
+  deals    SalesDeal[]
+
+  @@unique([eventId, id])
+}
+
+model SalesLostReason {
+  id       String @id @default(cuid())
+  eventId  String
+  event    Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  name     String
+  position Int
+
+  @@index([eventId, position])
+}
+
+model SalesDeal {
+  id              String @id @default(cuid())
+  requestId       String @db.Uuid
+  requestPayload  String?
+  eventId         String
+  companyId       String
+  companyEvent    CompanyEvent @relation(fields: [companyId, eventId], references: [companyId, eventId])
+  name            String
+  contactId       String?
+  contact         CompanyContact? @relation(fields: [companyId, contactId], references: [companyId, id], onDelete: Restrict)
+  salespersonId   String?
+  salesperson     Membership? @relation(fields: [salespersonId], references: [id], onDelete: Restrict)
+  stageId         String
+  stage           SalesStage @relation(fields: [eventId, stageId], references: [eventId, id])
+  currency        String @db.VarChar(3)
+  value           Decimal @db.Decimal(24,3)
+  expectedClose   DateTime? @db.Date
+  closedAt        DateTime? @db.Timestamptz(3)
+  lostReason      String?
+  revision        Int @default(0)
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+  proposal        SalesProposal?
+  followUps       SalesFollowUp[]
+  activity        SalesActivity[]
+  attachments     SalesAttachment[]
+
+  @@unique([eventId, requestId])
+  @@index([eventId, stageId])
+  @@index([companyId,eventId])
+}
+
+model SalesProposal {
+  dealId       String @id
+  deal         SalesDeal @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  packageId    String
+  revision     Int
+  name         String
+  price        Decimal @db.Decimal(18,3)
+  units        Int
+  unitPrice    Decimal @db.Decimal(18,3)
+  assignmentId String? @unique
+  assignment   SponsorshipAssignment? @relation(fields: [assignmentId], references: [id])
+}
+
+model SalesFollowUp {
+  id       String @id @default(cuid())
+  dealId   String
+  deal     SalesDeal @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  dueAt    DateTime @db.Timestamptz(3)
+  endedAt  DateTime? @db.Timestamptz(3)
+  result   String?
+
+  @@index([dealId, endedAt])
+}
+
+model SalesActivity {
+  id            String @id @default(cuid())
+  dealId        String
+  deal          SalesDeal @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  at            DateTime @default(now()) @db.Timestamptz(3)
+  author        String
+  authorId      String
+  text          String
+  requestId     String? @db.Uuid
+  interactionId String? @unique
+  interaction   CompanyInteraction? @relation(fields: [interactionId], references: [id])
+
+  @@unique([dealId, requestId])
+  @@index([dealId, at])
+}
+
+model SalesAttachment {
+  id        String @id @default(cuid())
+  dealId    String
+  deal      SalesDeal @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  name      String
+  mime      String
+  data      Bytes
+  requestId String @db.Uuid
+
+  @@unique([dealId, requestId])
 }

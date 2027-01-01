@@ -1,7 +1,7 @@
 import 'server-only';
 import { Prisma } from '@prisma/expoos-client';
 import { z } from 'zod';
-import { audit, workspaceTransaction } from '@/features/workspace/data';
+import { audit, workspaceTransaction, type Transaction } from '@/features/workspace/data';
 import { input, recordId } from '@/features/workspace/validation';
 import { OperationError } from '@/server/entrypoint-policy';
 import { requireCompany, requireCompanyEventAccess } from './access';
@@ -61,78 +61,89 @@ export function listAssignments(userId: string, eventId: string, companyId: stri
 }
 
 export function assignPackage(userId: string, eventId: string, body: unknown) {
-  const { companyId, packageId, revision, units, unitPrice, requestId } = input(confirm, body);
   return workspaceTransaction(async (tx) => {
-    const { manager, member, event } = await requireCompanyEventAccess(tx, userId, eventId);
-    if (!manager) throw new OperationError(403);
-    const key = { companyId, eventId, requestId };
-    const prior = await tx.sponsorshipAssignment.findUnique({
-      where: { companyId_eventId_requestId: key }
-    });
-    if (prior) {
-      if (
-        prior.packageId !== packageId ||
-        prior.packageRevision !== revision ||
-        prior.units !== units ||
-        !prior.unitPrice.equals(unitPrice)
-      )
-        return stale();
-      return { saved: true };
-    }
-    await requireCompany(tx, member.organizationId, companyId, true);
-    await requireParticipation(tx, companyId, eventId);
-    const offer = await tx.sponsorshipPackage.findFirst({
-      where: { eventId, id: packageId },
-      include: { lines: lineOrder }
-    });
-    if (!offer) throw new OperationError(404);
-    if (offer.archived || offer.revision !== revision || offer.currency !== event.currency)
-      return stale();
-    if (offer.capacity !== null) {
-      const remaining =
-        offer.capacity - ((await packageStock(tx, eventId, packageId)).get(packageId) ?? 0);
-      if (units > remaining)
-        throw new OperationError(
-          409,
-          `Only ${remaining} of ${offer.capacity} units remaining. Reload availability.`
-        );
-    }
-    const { name, description, price, currency } = offer;
-    const scaled = offer.lines.map(({ quantity, ...line }) => ({
-      ...line,
-      quantity: quantity * units
-    }));
-    const row = await tx.sponsorshipAssignment.create({
-      data: {
-        ...key,
-        packageId,
-        packageRevision: revision,
-        units,
-        unitPrice,
-        name,
-        description,
-        price,
-        currency,
-        benefits: scaled
-          .filter((l) => !l.deliverable)
-          .map(({ label, quantity, unit }) => ({ label, quantity, unit })),
-        deliverables: {
-          create: scaled
-            .filter((l) => l.deliverable)
-            .map(({ label, quantity, unit }, position) => ({ label, quantity, unit, position }))
-        }
-      }
-    });
-    await audit(tx, {
-      actor: member.user,
-      eventId,
-      targetId: companyId,
-      targetLabel: name,
-      action: 'company.package_assigned',
-      details: { assignmentId: row.id, packageId, units }
-    });
+    await confirmAgreement(tx, userId, eventId, body);
     return { saved: true };
   });
+}
+
+export async function confirmAgreement(
+  tx: Transaction,
+  userId: string,
+  eventId: string,
+  body: unknown
+) {
+  const { companyId, packageId, revision, units, unitPrice, requestId } = input(confirm, body);
+
+  const { manager, member, event } = await requireCompanyEventAccess(tx, userId, eventId);
+  if (!manager) throw new OperationError(403);
+  const key = { companyId, eventId, requestId };
+  const prior = await tx.sponsorshipAssignment.findUnique({
+    where: { companyId_eventId_requestId: key }
+  });
+  if (prior) {
+    if (
+      prior.packageId !== packageId ||
+      prior.packageRevision !== revision ||
+      prior.units !== units ||
+      !prior.unitPrice.equals(unitPrice)
+    )
+      return stale();
+    return prior.id;
+  }
+  await requireCompany(tx, member.organizationId, companyId, true);
+  await requireParticipation(tx, companyId, eventId);
+  const offer = await tx.sponsorshipPackage.findFirst({
+    where: { eventId, id: packageId },
+    include: { lines: lineOrder }
+  });
+  if (!offer) throw new OperationError(404);
+  if (offer.archived || offer.revision !== revision || offer.currency !== event.currency)
+    return stale();
+  if (offer.capacity !== null) {
+    const remaining =
+      offer.capacity - ((await packageStock(tx, eventId, packageId)).get(packageId) ?? 0);
+    if (units > remaining)
+      throw new OperationError(
+        409,
+        `Only ${remaining} of ${offer.capacity} units remaining. Reload availability.`
+      );
+  }
+  const { name, description, price, currency } = offer;
+  const scaled = offer.lines.map(({ quantity, ...line }) => ({
+    ...line,
+    quantity: quantity * units
+  }));
+  const row = await tx.sponsorshipAssignment.create({
+    data: {
+      ...key,
+      packageId,
+      packageRevision: revision,
+      units,
+      unitPrice,
+      name,
+      description,
+      price,
+      currency,
+      benefits: scaled
+        .filter((l) => !l.deliverable)
+        .map(({ label, quantity, unit }) => ({ label, quantity, unit })),
+      deliverables: {
+        create: scaled
+          .filter((l) => l.deliverable)
+          .map(({ label, quantity, unit }, position) => ({ label, quantity, unit, position }))
+      }
+    }
+  });
+  await audit(tx, {
+    actor: member.user,
+    eventId,
+    targetId: companyId,
+    targetLabel: name,
+    action: 'company.package_assigned',
+    details: { assignmentId: row.id, packageId, units }
+  });
+  return row.id;
 }
 
 export function changeAssignment(

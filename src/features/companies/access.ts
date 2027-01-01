@@ -34,6 +34,7 @@ export async function requireCompany(
       archivedAt: true,
       revision: true,
       normalizedName: true,
+      name: true,
       websiteDomain: true
     }
   });

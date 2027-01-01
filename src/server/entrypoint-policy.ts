@@ -33,6 +33,14 @@ export class ImageResult {
   ) {}
 }
 
+export class DownloadResult {
+  constructor(
+    readonly data: Uint8Array,
+    readonly name: string,
+    readonly mime: string
+  ) {}
+}
+
 type Operation<Result> = (input: OperationInput, identity: Identity) => Promise<Result>;
 
 const anonymous: Identity = { userId: null };
@@ -193,6 +201,21 @@ export function createEntrypoints(
         const input = { params: (await context?.params) ?? {}, query, body, rawBody, request };
         const result = await operation(input, access.identity);
         if (result instanceof Response && policy === 'public') return result;
+        if (result instanceof DownloadResult) {
+          return new Response(new Uint8Array(result.data), {
+            headers: {
+              ...responseHeaders,
+              'Content-Type': result.mime,
+              'Content-Disposition':
+                "attachment; filename*=UTF-8''" +
+                encodeURIComponent(result.name).replace(
+                  /['()*]/g,
+                  (c) => '%' + c.charCodeAt(0).toString(16)
+                ),
+              'Content-Security-Policy': "default-src 'none'; sandbox"
+            }
+          });
+        }
         if (result instanceof ImageResult) {
           return new Response(new Uint8Array(result.data), {
             headers: {

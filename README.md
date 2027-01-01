@@ -21,7 +21,17 @@ ExpoOS is in early development. Here’s what works today.
 - Account security settings, including the ability to sign out on other devices
 - One organization per installation with multiple events, currency and timezone defaults, and an activity log
 - Team invitations and event-specific permissions for Sales and Check-in staff
+- Event Sales CRM with shared companies, customizable deal stages, Kanban and list views, follow-ups and private attachments
+- Sponsorship proposals, confirmed package inventory and delivery tracking, with separate payment and refund records
 - A protected dashboard with a collapsible sidebar, command search, and light, dark, and system themes
+
+### Working with deals
+
+Open **Sales CRM** inside an event. Owners, admins and staff with Sales permission see all its deals. **My Deals** filters by the assigned salesperson. Sales staff can create a basic company and contact here or link an existing company. Only owners and admins can override a duplicate warning or change pipeline settings.
+
+A proposal captures the catalogue price and negotiated unit price. Only an explicit agreement confirmation by an owner or admin consumes package inventory. Closing a deal stops its reminders and leaves payments unchanged. Record receipts and refunds separately in Companies.
+
+Follow-ups appear in the app using the event timezone. Deal attachments accept PDF, JPEG and PNG files up to 5 MB each. They are stored in PostgreSQL and included in database backups.
 
 ## Where we’re headed
 

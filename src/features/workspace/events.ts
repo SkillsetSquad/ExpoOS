@@ -1,3 +1,4 @@
+import { salesDefaults } from '@/features/sales/defaults';
 import 'server-only';
 
 import { Prisma, type Event } from '@prisma/expoos-client';
@@ -161,6 +162,7 @@ export async function saveEvent(
         data: {
           organizationId,
           ...data,
+          ...salesDefaults,
           ...(initialImages.length ? { images: { create: initialImages } } : {})
         }
       });

@@ -13,7 +13,7 @@ Two equally important groups. A sales team chasing exhibitors and sponsors, most
 The open-source operating system for events: registration, exhibitors, check-in and badges. Long-term target is events with 10,000+ attendees (not yet tested at that scale).
 
 ## Capabilities and Constraints
-Built today: email/password auth, two-factor authentication, account security, a dashboard shell. Leads, pipeline and check-in exist only as previews on sample data; no database models yet. Next.js, Tailwind 4, Base UI/shadcn components.
+Built today: email/password auth, two-factor authentication, account security, a dashboard shell. Sales CRM uses event deals, follow-ups and sponsorship proposals. Check-in still uses sample data. Next.js, Tailwind 4, Base UI/shadcn components.
 
 ## Brand Commitments
 Name: ExpoOS. Borrows from the Funded Expo painted-truck identity, held back so it stays a usable CRM: the style frames the work areas, it does not fill them.

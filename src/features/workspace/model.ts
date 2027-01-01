@@ -56,6 +56,8 @@ export function eventAreasFor(role: WorkspaceRole, grants: EventPermission[]): E
 }
 
 export const auditLabels = {
+  'sales.pipeline': 'Sales pipeline changed',
+  'sales.deal': 'Sales deal changed',
   'organization.created': 'Organization set up',
   'organization.updated': 'Organization settings updated',
   'event.created': 'Event created',

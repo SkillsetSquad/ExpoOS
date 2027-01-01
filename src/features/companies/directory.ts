@@ -1,4 +1,5 @@
 import 'server-only';
+import { normalizedName } from './normalize';
 import type { Prisma } from '@prisma/expoos-client';
 import { createHash } from 'node:crypto';
 import { getPrisma } from '@/server/db/prisma';
@@ -29,16 +30,6 @@ import {
   search,
   whatsappNumber
 } from './validation';
-
-function normalizedName(name: string) {
-  return (
-    name
-      .normalize('NFKC')
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ')
-      .trim() || name
-  );
-}
 
 function escapePattern(value: string) {
   return value.replace(/[\\%_]/g, '\\$&');

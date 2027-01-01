@@ -11,7 +11,7 @@ type EventPageProps = { params: Promise<{ eventId: string; area: string }> };
 
 const areaTitles: Record<EventArea, string> = {
   overview: 'Dashboard',
-  leads: 'Leads',
+  leads: 'Sales CRM',
   companies: 'Companies',
   'check-in': 'Check-in'
 };
@@ -37,13 +37,14 @@ export default async function EventWorkspacePage({ params }: EventPageProps) {
     case 'overview':
       return (
         <OverviewView
+          salesAccess={event.areas.includes('leads')}
           name={user.name}
           eventId={eventId}
           summary={event.canManage ? <EventSummary event={await managedEvent(eventId)} /> : null}
         />
       );
     case 'leads':
-      return <LeadsView key={eventId} />;
+      return <LeadsView eventId={eventId} key={eventId} />;
     case 'companies':
       // The static /companies route takes routing priority; this branch is a safety redirect.
       redirect(`${dashboard}/events/${eventId}/companies`);

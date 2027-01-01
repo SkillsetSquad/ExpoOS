@@ -10,6 +10,8 @@ export type Option = { value: string; label: string; disabled?: boolean };
 
 type Props = {
   options: Option[];
+  /** Keeps the popup inside an enclosing modal when needed. */
+  portalContainer?: SelectPrimitive.Portal.Props['container'];
   value?: string;
   defaultValue?: string;
   onValueChange?: (value: string) => void;
@@ -23,7 +25,14 @@ type Props = {
 };
 
 /** A dropdown for short fixed lists. Long lists use SearchSelect. */
-function Select({ options, onValueChange, className, 'aria-label': label, ...props }: Props) {
+function Select({
+  options,
+  onValueChange,
+  className,
+  portalContainer,
+  'aria-label': label,
+  ...props
+}: Props) {
   return (
     // One box in the parent's eyes, so its spacing skips the hidden elements beside the trigger.
     <div className='contents'>
@@ -44,7 +53,7 @@ function Select({ options, onValueChange, className, 'aria-label': label, ...pro
             <IconSelector className='size-4' aria-hidden />
           </SelectPrimitive.Icon>
         </SelectPrimitive.Trigger>
-        <SelectPrimitive.Portal>
+        <SelectPrimitive.Portal container={portalContainer}>
           <SelectPrimitive.Positioner
             className='isolate z-50 outline-none'
             sideOffset={4}
