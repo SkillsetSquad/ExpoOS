@@ -49,7 +49,7 @@ Payment totals are exact decimal strings by currency. Refund amounts are negativ
 
 ## Sponsorship packages
 
-Use the event Companies prefix. Owners and admins manage the catalogue, confirm agreements and cancel them. Marking a sales deal Lost cancels its agreement too. Staff with this event's Sales grant can read packages and agreements and update delivery. Any linked company can hold packages, including exhibitors. An exhibitor holding a package can have payments recorded for it.
+Use the event Companies prefix. Owners and admins manage the catalogue, confirm agreements and cancel them. Marking a sales deal Lost cancels its agreement too. Staff with this event's Sales grant can read packages and agreements. Only the assigned owner or a workspace administrator can update delivery. Any linked company can hold packages, including exhibitors. An exhibitor holding a package can have payments recorded for it.
 
 | Method and operation | Inputs |
 | --- | --- |
@@ -63,3 +63,22 @@ Use the event Companies prefix. Owners and admins manage the catalogue, confirm 
 | POST `cancel-package` | `assignmentId`, assignment `revision`. Releases units and freezes progress. |
 
 Each line has a label, positive integer quantity and optional unit. Assignment quantities include the unit multiplier. Writes return `{ saved: true }`. Reload after a write or conflict. Catalogue edits never rewrite agreements. Confirmations and cancellations never create payments or refunds.
+
+
+## Deliverable workflow
+
+Each deliverable on `save-package` accepts `department`, `ownerId` (active membership), and either `deadline` (YYYY-MM-DD) or `deadlineOffsetDays` (signed days from event start). Drafts may omit defaults. Confirmation requires complete defaults and resolves the calendar date once.
+
+Use `/api/events/{eventId}/deliverables` with the same signed-in, same-origin request rules. GET returns the visible items and the current date in the event timezone. Only workspace owners and admins receive the member picker list. Attachments and history are private to the assigned member and workspace administrators.
+
+POST includes the delivery `id`, its own `revision` and an `action`. Reload on a 409 conflict.
+
+| Action | Additional fields |
+| --- | --- |
+| assign | department, ownerId, deadline. Owner/admin only. |
+| progress | status (PENDING, IN_PROGRESS, CONFIRMED or COMPLETED), completed count. Full quantity requires COMPLETED. |
+| upload | Multipart file and UUID requestId. PDF, JPEG or PNG up to 5 MB, 20 per item. Download via GET with file set to the attachment ID. |
+| submit | Requires completed work and locks progress during review. |
+| approve or reject | Owner/admin only. Rejection requires a note and returns work to IN_PROGRESS. |
+
+Cancelled agreements and archived companies are read-only. The older update-delivery operation uses agreement revision and applies the same progress locks.

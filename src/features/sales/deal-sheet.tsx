@@ -13,6 +13,7 @@ import { useUnloadWarning } from '@/hooks/use-unload-warning';
 import { sales, type Pipeline, type Deal, type Company, type Option } from './api';
 import { CompanyPicker } from './company-picker';
 import { DealActivity } from './deal-activity';
+import { DeliveryPreview } from '@/features/deliverables/delivery-preview';
 import { ProposalFields, useProposal } from './proposal';
 import { eventLocal } from './values';
 
@@ -329,6 +330,15 @@ export function DealSheet({
               onValueChange={setValue}
             />
 
+            {proposal.on && (
+              <DeliveryPreview
+                startDate={proposal.startDate}
+                eventId={eventId}
+                deal={deal ?? undefined}
+                offer={proposal.offer}
+                units={proposal.units}
+              />
+            )}
             {!deal?.closedAt && (
               <div className='rounded-xl border p-3'>
                 <Field label='Reminder'>

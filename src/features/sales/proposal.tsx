@@ -30,17 +30,21 @@ export function useProposal({
   const [revision, setRevision] = useState(captured?.revision ?? 0);
   const [units, setUnits] = useState(captured?.units ?? 1);
   const [unitPrice, setUnitPrice] = useState(captured?.unitPrice ?? '');
+  const [startDate, setStartDate] = useState<string | null>(null);
   const [offers, setOffers] = useState<Offer[]>([]);
 
   useEffect(() => {
-    apiClient<{ items: Offer[] }>('/events/' + eventId + '/companies/packages')
-      .then((r) =>
+    apiClient<{ items: Offer[]; startDate: string | null }>(
+      '/events/' + eventId + '/companies/packages'
+    )
+      .then((r) => {
+        setStartDate(r.startDate);
         setOffers(
           r.items.filter(
             (o) => o.id === captured?.packageId || (!o.archived && o.currency === pipeline.currency)
           )
-        )
-      )
+        );
+      })
       .catch(() => onError('Unable to load packages.'));
   }, [eventId, pipeline.currency, captured?.packageId, onError]);
 
@@ -57,6 +61,7 @@ export function useProposal({
     unitPrice,
     setUnitPrice,
     offers,
+    startDate,
     offer,
     captured,
     confirmed,

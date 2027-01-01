@@ -8,6 +8,7 @@ import {
   grantEventIds,
   replaceGrants,
   requireManager,
+  revokeDeliveryOwnership,
   validateGrants,
   workspaceTransaction
 } from './data';
@@ -67,6 +68,7 @@ export function changeMembership(userId: string, id: string, revision: number, b
       }
     });
     if (!change) {
+      await revokeDeliveryOwnership(tx, id);
       const cleared = await tx.event.updateManyAndReturn({
         where: { organizationId, managerId: id },
         data: { managerId: null, revision: { increment: 1 } },

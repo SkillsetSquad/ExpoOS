@@ -173,18 +173,20 @@ model Event {
 }
 
 model Membership {
-  salesDeals SalesDeal[]
-  managedEvents Event[]
+  salesDeals       SalesDeal[]
+  managedEvents    Event[]
   managedCompanies Company[]
-  id             String        @id @default(cuid())
-  organizationId Int
-  organization   Organization  @relation(fields: [organizationId], references: [id])
-  userId         String
-  user           User          @relation(fields: [userId], references: [id])
-  role           WorkspaceRole
-  revision       Int           @default(0)
-  removedAt      DateTime? @db.Timestamptz(3)
-  grants         EventGrant[]
+  id               String                @id @default(cuid())
+  organizationId   Int
+  organization     Organization          @relation(fields: [organizationId], references: [id])
+  userId           String
+  user             User                  @relation(fields: [userId], references: [id])
+  role             WorkspaceRole
+  revision         Int                   @default(0)
+  removedAt        DateTime?             @db.Timestamptz(3)
+  grants           EventGrant[]
+  deliveryDefaults SponsorshipLine[]
+  deliveries       SponsorshipDelivery[]
 
   @@unique([organizationId, userId])
   @@index([organizationId, removedAt])
@@ -415,14 +417,19 @@ model SponsorshipPackage {
 }
 
 model SponsorshipLine {
-  id          String             @id @default(cuid())
-  packageId   String
-  package     SponsorshipPackage @relation(fields: [packageId], references: [id], onDelete: Cascade)
-  deliverable Boolean
-  position    Int
-  label       String
-  quantity    Int
-  unit        String
+  id                 String             @id @default(cuid())
+  packageId          String
+  package            SponsorshipPackage @relation(fields: [packageId], references: [id], onDelete: Cascade)
+  deliverable        Boolean
+  position           Int
+  label              String
+  quantity           Int
+  unit               String
+  department         String?
+  ownerId            String?
+  owner              Membership?        @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  deadlineOffsetDays Int?
+  deadline           DateTime?          @db.Date
 
   @@unique([packageId, deliverable, position])
 }
@@ -453,6 +460,44 @@ model SponsorshipAssignment {
   @@index([eventId, packageId, cancelledAt])
 }
 
+enum DeliveryProgress {
+  PENDING
+  IN_PROGRESS
+  CONFIRMED
+  COMPLETED
+}
+
+enum DeliveryApproval {
+  NOT_SUBMITTED
+  IN_REVIEW
+  CHANGES_REQUESTED
+  APPROVED
+}
+
+model DeliveryAttachment {
+  id         String              @id @default(cuid())
+  deliveryId String
+  delivery   SponsorshipDelivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  requestId  String              @db.Uuid
+  name       String
+  mime       String
+  data       Bytes
+
+  @@unique([deliveryId, requestId])
+}
+
+model DeliveryActivity {
+  id         String              @id @default(cuid())
+  deliveryId String
+  delivery   SponsorshipDelivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  actorId    String
+  actor      String
+  message    String
+  at         DateTime            @default(now()) @db.Timestamptz(3)
+
+  @@index([deliveryId, at])
+}
+
 model SponsorshipDelivery {
   id           String                @id @default(cuid())
   assignmentId String
@@ -462,8 +507,18 @@ model SponsorshipDelivery {
   quantity     BigInt
   unit         String
   completed    BigInt                @default(0)
+  department   String?
+  ownerId      String?
+  owner        Membership?           @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  deadline     DateTime?             @db.Date
+  revision     Int                   @default(0)
+  status       DeliveryProgress      @default(PENDING)
+  approval     DeliveryApproval      @default(NOT_SUBMITTED)
+  attachments  DeliveryAttachment[]
+  history      DeliveryActivity[]
 
   @@unique([assignmentId, position])
+  @@index([ownerId])
 }
 
 enum SalesOutcome {

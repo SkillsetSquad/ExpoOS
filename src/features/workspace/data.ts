@@ -19,6 +19,29 @@ import { recordId } from './validation';
 export type Transaction = Prisma.TransactionClient;
 export type Database = Transaction | PrismaClient;
 
+/** Revoke work inherited by a membership, including memberships removed before this cleanup existed. */
+export async function revokeDeliveryOwnership(tx: Transaction, ownerId: string) {
+  // One statement at a time: a transaction has a single connection.
+  const lines = await tx.sponsorshipLine.updateManyAndReturn({
+    where: { ownerId },
+    data: { ownerId: null },
+    select: { packageId: true }
+  });
+  const deliveries = await tx.sponsorshipDelivery.updateManyAndReturn({
+    where: { ownerId },
+    data: { ownerId: null, revision: { increment: 1 } },
+    select: { assignmentId: true }
+  });
+  await tx.sponsorshipPackage.updateMany({
+    where: { id: { in: lines.map((line) => line.packageId) } },
+    data: { revision: { increment: 1 } }
+  });
+  await tx.sponsorshipAssignment.updateMany({
+    where: { id: { in: deliveries.map((delivery) => delivery.assignmentId) } },
+    data: { revision: { increment: 1 } }
+  });
+}
+
 const maxAttempts = 10;
 
 function isWriteConflict(error: unknown) {
@@ -88,7 +111,16 @@ type MemberScope = { id: string; role: WorkspaceRole };
 /** Events this member may open: all for owners and admins, otherwise managed or assigned ones. */
 export function visibleEvents({ id, role }: MemberScope): Prisma.EventWhereInput {
   if (managesWorkspace(role)) return { organizationId };
-  return { organizationId, OR: [{ managerId: id }, { staff: { some: { membershipId: id } } }] };
+  return {
+    organizationId,
+    OR: [
+      { managerId: id },
+      { staff: { some: { membershipId: id } } },
+      {
+        companies: { some: { assignments: { some: { deliverables: { some: { ownerId: id } } } } } }
+      }
+    ]
+  };
 }
 
 /** Events this member may edit: all for owners and admins, otherwise the ones they manage. */
@@ -112,7 +144,8 @@ export function imageUrl(
 export async function workspaceEvents(
   member: NonNullable<Awaited<ReturnType<typeof activeMembership>>>
 ): Promise<WorkspaceEvent[]> {
-  const events = await getPrisma().event.findMany({
+  const db = getPrisma();
+  const events = await db.event.findMany({
     where: visibleEvents(member),
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: {
@@ -125,6 +158,11 @@ export async function workspaceEvents(
       endDate: true,
       revision: true,
       managerId: true,
+      companies: {
+        where: { assignments: { some: { deliverables: { some: { ownerId: member.id } } } } },
+        select: { companyId: true },
+        take: 1
+      },
       images: { select: { kind: true } }
     }
   });
@@ -140,9 +178,13 @@ export async function workspaceEvents(
       const canManage = canManageWorkspace || event.managerId === member.id;
       const { id, name, slug, status, city } = event;
       const permissions = grants.get(id) ?? [];
-      const areas = eventAreasFor(canManage ? 'ADMIN' : member.role, permissions);
-      // Event settings managers keep their existing areas. Company access needs an explicit Sales grant.
+      // Event settings managers keep their existing areas. Company access needs an explicit Sales
+      // grant. Anyone assigned a delivery can open Deliverables.
       const canAccessCompanies = canManageWorkspace || permissions.includes('SALES');
+      const areas = eventAreasFor(canManage ? 'ADMIN' : member.role, permissions).filter(
+        (area) => canAccessCompanies || !['companies', 'leads', 'deliverables'].includes(area)
+      );
+      if (event.companies.length && !areas.includes('deliverables')) areas.push('deliverables');
       return {
         id,
         name,
@@ -153,9 +195,7 @@ export async function workspaceEvents(
         startDate: isoDate(event.startDate),
         endDate: isoDate(event.endDate),
         logoUrl: imageUrl(event, 'logo'),
-        areas: canAccessCompanies
-          ? areas
-          : areas.filter((area) => area !== 'companies' && area !== 'leads')
+        areas
       };
     })
     .filter((event) => event.areas.length > 0);

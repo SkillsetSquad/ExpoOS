@@ -1,4 +1,6 @@
 'use client';
+import { DeliveryDefaults } from '@/features/deliverables/delivery-defaults';
+import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
 import { IconArrowUp, IconArrowDown, IconGripVertical, IconLock } from '@tabler/icons-react';
 import { Button } from '@/components/ui/button';
@@ -98,10 +100,12 @@ function Ordered<T>({
   );
 }
 function Lines({
+  store,
   label,
   items,
   change
 }: {
+  store?: Store;
   label: string;
   items: Line[];
   change: (items: Line[]) => void;
@@ -152,6 +156,14 @@ function Lines({
             >
               Remove
             </Button>
+            {store?.data && (
+              <DeliveryDefaults
+                members={store.data.members}
+                startDate={store.data.startDate}
+                line={line}
+                update={(patch) => update(i, patch)}
+              />
+            )}
           </>
         )}
       </Ordered>
@@ -248,7 +260,7 @@ function PackageEditor({
           </div>
         </div>
         <Lines label='Benefit' items={benefits} change={setBenefits} />
-        <Lines label='Deliverable' items={deliverables} change={setDeliverables} />
+        <Lines store={store} label='Deliverable' items={deliverables} change={setDeliverables} />
         <ErrorMessage store={store} />
         <div className='flex gap-2'>
           <Button type='submit'>Save package</Button>
@@ -390,21 +402,9 @@ export function PackageCatalogue({
   );
 }
 
-function Agreement({
-  deal,
-  store,
-  isManager,
-  archived
-}: {
-  deal: Deal;
-  store: Store;
-  isManager: boolean;
-  archived: boolean;
-}) {
+function Agreement({ deal, store, isManager }: { deal: Deal; store: Store; isManager: boolean }) {
   const [confirm, setConfirm] = useState(false);
   const ref = { assignmentId: deal.id, revision: deal.revision };
-  const update = (deliverableId: string, completed: number) =>
-    void store.save('update-delivery', { ...ref, deliverableId, completed });
   return (
     <article className='space-y-2 rounded-lg border p-3 text-sm break-words'>
       <h3 className='text-base font-semibold'>
@@ -423,50 +423,20 @@ function Agreement({
         Locked at assignment · {new Date(deal.confirmedAt).toLocaleDateString()}
       </p>
       <Summary terms={deal} />
-      <fieldset disabled={archived || !!deal.cancelledAt} className='space-y-2'>
-        {deal.deliverables.map((item) =>
-          item.quantity === 1 ? (
-            <label key={item.id} className='flex min-h-11 items-center gap-2'>
-              <input
-                type='checkbox'
-                checked={item.completed === 1}
-                onChange={(e) => update(item.id, Number(e.target.checked))}
-              />
-              {item.label} {item.unit}
-            </label>
-          ) : (
-            <form
-              key={item.id}
-              className='flex flex-wrap items-end gap-2'
-              onSubmit={(e) => {
-                e.preventDefault();
-                update(item.id, Number(new FormData(e.currentTarget).get('completed')));
-              }}
-            >
-              <div className='min-w-0 flex-1'>
-                <Field
-                  label={
-                    item.label + ' · ' + item.completed + ' of ' + item.quantity + ' ' + item.unit
-                  }
-                >
-                  <Input
-                    key={item.id + ':' + item.completed}
-                    name='completed'
-                    type='number'
-                    min={0}
-                    max={item.quantity}
-                    defaultValue={item.completed}
-                    required
-                  />
-                </Field>
-              </div>
-              <Button variant='outline' type='submit'>
-                Update
-              </Button>
-            </form>
-          )
-        )}
-      </fieldset>
+      {deal.deliverables.map((item) => (
+        <p key={item.id}>
+          {item.label} · {item.completed} of {item.quantity} {item.unit}
+        </p>
+      ))}
+      {deal.deliverables.length > 0 && (
+        <Link
+          className='text-primary inline-flex min-h-11 items-center underline'
+          href={'/admin/dashboard/events/' + store.eventId + '/deliverables'}
+        >
+          Deliverables
+        </Link>
+      )}
+
       {!deal.cancelledAt && isManager && (
         <Button variant='destructive' onClick={() => setConfirm(true)}>
           Cancel assignment
@@ -692,13 +662,7 @@ export function CompanySponsorship({
           <p className='text-muted-foreground text-sm'>No packages assigned.</p>
         )}
         {store.data?.deals.map((deal) => (
-          <Agreement
-            key={deal.id}
-            deal={deal}
-            store={store}
-            isManager={isManager}
-            archived={archived}
-          />
+          <Agreement key={deal.id} deal={deal} store={store} isManager={isManager} />
         ))}
       </fieldset>
     </section>

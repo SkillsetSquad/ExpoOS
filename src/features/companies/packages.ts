@@ -1,8 +1,10 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { eligibleOwners, requireOwners } from '@/features/deliverables/defaults';
 import {
   audit,
+  isoDate,
   workspaceSnapshot,
   workspaceTransaction,
   type Transaction
@@ -29,9 +31,8 @@ function catalogueVersion(rows: { id: string; revision: number; position: number
     .digest('hex');
 }
 const label = z.string().trim().min(1).max(160);
-const lines = z
-  .array(z.object({ label, quantity, unit: z.string().trim().max(60).default('') }))
-  .max(50, 'Use up to 50 lines in each list.');
+const line = z.object({ label, quantity, unit: z.string().trim().max(60).default('') });
+const lines = z.array(line).max(50, 'Use up to 50 lines in each list.');
 const fields = z.object({
   name: label,
   description: z.string().trim().max(4000).default(''),
@@ -39,7 +40,21 @@ const fields = z.object({
   currency: z.string().length(3),
   capacity: quantity.nullable(),
   benefits: lines,
-  deliverables: lines
+  deliverables: z
+    .array(
+      line
+        .extend({
+          department: z.string().trim().max(160).nullish(),
+          ownerId: recordId.nullish(),
+          deadlineOffsetDays: z.int().min(-3650).max(3650).nullish(),
+          deadline: z.iso
+            .date()
+            .nullish()
+            .transform((v) => (v ? new Date(v) : null))
+        })
+        .refine((l) => !l.deadline || l.deadlineOffsetDays == null, 'Choose a date or an offset.')
+    )
+    .max(50)
 });
 const changedPackage = fields.extend(version.shape).strict();
 // A new package takes the sender's requestId as its ID, so a retry cannot make a second one.
@@ -47,7 +62,16 @@ const newPackage = fields.extend({ requestId: recordId.optional() }).strict();
 
 export const lineOrder = {
   orderBy: { position: 'asc' },
-  select: { label: true, unit: true, quantity: true, deliverable: true }
+  select: {
+    label: true,
+    unit: true,
+    quantity: true,
+    deliverable: true,
+    department: true,
+    ownerId: true,
+    deadline: true,
+    deadlineOffsetDays: true
+  }
 } as const;
 
 export async function packageStock(tx: Transaction, eventId: string, packageId?: string) {
@@ -61,7 +85,7 @@ export async function packageStock(tx: Transaction, eventId: string, packageId?:
 
 export function listPackages(userId: string, eventId: string) {
   return workspaceSnapshot(async (tx) => {
-    const { event } = await requireCompanyEventAccess(tx, userId, eventId);
+    const { event, manager } = await requireCompanyEventAccess(tx, userId, eventId);
     const rows = await tx.sponsorshipPackage.findMany({
       where: { eventId },
       orderBy: [{ position: 'asc' }, { id: 'asc' }],
@@ -71,12 +95,23 @@ export function listPackages(userId: string, eventId: string) {
     return {
       currency: event.currency,
       catalogueVersion: catalogueVersion(rows),
+      startDate: isoDate(event.startDate),
+      members: manager ? await eligibleOwners(tx) : [],
       items: rows.map(({ lines, price, ...row }) => {
         const assigned = stock.get(row.id) ?? 0;
         const items = (tracked: boolean) =>
           lines
             .filter((l) => l.deliverable === tracked)
-            .map(({ label, quantity, unit }) => ({ label, quantity, unit }));
+            .map(
+              ({ label, quantity, unit, department, ownerId, deadline, deadlineOffsetDays }) => ({
+                label,
+                quantity,
+                unit,
+                ...(tracked
+                  ? { department, ownerId, deadline: isoDate(deadline), deadlineOffsetDays }
+                  : {})
+              })
+            );
         return {
           ...row,
           price: price.toFixed(),
@@ -179,6 +214,7 @@ export function editPackages(userId: string, eventId: string, operation: string,
             409,
             'Capacity cannot be lower than the number of confirmed units.'
           );
+        await requireOwners(tx, deliverables);
         const values = { name, description, currency, price, capacity };
         const create = [
           ...benefits.map((line, position) => ({ ...line, position, deliverable: false })),

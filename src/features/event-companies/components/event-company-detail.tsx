@@ -1,10 +1,12 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { Icons } from '@/components/icons';
 import { Button } from '@/components/ui/button';
 import { controlClass } from '@/components/ui/picker-styles';
 import { Select } from '@/components/ui/select';
+import { TabBar } from '@/components/ui/tab-bar';
 import {
   Sheet,
   SheetContent,
@@ -36,6 +38,11 @@ import {
 import type { EventCompanyDetail as DetailData } from '../types';
 import { RoleBadge } from './role-badge';
 import { EventContactAssignment } from './event-contact-assignment';
+
+// Loaded when its tab is first opened.
+const DeliverablesBoard = dynamic(() =>
+  import('@/features/deliverables/board').then((m) => m.DeliverablesBoard)
+);
 
 function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString(undefined, {
@@ -79,6 +86,7 @@ function CompanyDetailContent({
   onInteractionSaved
 }: ContentProps) {
   // detailLoading starts true; it is set to false only after the first await.
+  const [tab, setTab] = useState<'overview' | 'deliverables'>('overview');
   const [detailLoading, setDetailLoading] = useState(true);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detail, setDetail] = useState<DetailData | null>(null);
@@ -247,279 +255,296 @@ function CompanyDetailContent({
         </div>
       </SheetHeader>
 
-      <div className='mt-4 space-y-5 px-1'>
-        {/* Company meta */}
-        <dl className='grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm'>
-          {detail.company.website && (
-            <>
-              <dt className='text-muted-foreground'>Website</dt>
-              <dd>
-                <a
-                  href={detail.company.website}
-                  target='_blank'
-                  rel='noopener noreferrer'
-                  className='text-primary hover:underline'
-                >
-                  {detail.company.website.replace(/^https?:\/\//, '')}
-                </a>
-              </dd>
-            </>
-          )}
-          {detail.company.industry && (
-            <>
-              <dt className='text-muted-foreground'>Industry</dt>
-              <dd>{detail.company.industry}</dd>
-            </>
-          )}
-          {detail.company.country && (
-            <>
-              <dt className='text-muted-foreground'>Country</dt>
-              <dd>{detail.company.country}</dd>
-            </>
-          )}
-        </dl>
+      {/* Lines the tabs and panels up with the header's padding. */}
+      <div className='px-3 pb-4'>
+        <TabBar tabs={['overview', 'deliverables'] as const} value={tab} onChange={setTab} />
 
-        {/* Full-profile link — managers only */}
-        {isManager && (
-          <div className='flex flex-wrap items-center gap-3'>
-            {allowProfileEdit && !isArchived && (
-              <>
-                <Button
-                  variant='secondary'
-                  disabled={profileBusy}
-                  onClick={() => void editProfile()}
+        {tab === 'deliverables' ? (
+          <div className='mt-4 px-1'>
+            <DeliverablesBoard eventId={eventId} companyId={companyId} />
+          </div>
+        ) : (
+          <div className='mt-4 space-y-5 px-1'>
+            {/* Company meta */}
+            <dl className='grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm'>
+              {detail.company.website && (
+                <>
+                  <dt className='text-muted-foreground'>Website</dt>
+                  <dd>
+                    <a
+                      href={detail.company.website}
+                      target='_blank'
+                      rel='noopener noreferrer'
+                      className='text-primary hover:underline'
+                    >
+                      {detail.company.website.replace(/^https?:\/\//, '')}
+                    </a>
+                  </dd>
+                </>
+              )}
+              {detail.company.industry && (
+                <>
+                  <dt className='text-muted-foreground'>Industry</dt>
+                  <dd>{detail.company.industry}</dd>
+                </>
+              )}
+              {detail.company.country && (
+                <>
+                  <dt className='text-muted-foreground'>Country</dt>
+                  <dd>{detail.company.country}</dd>
+                </>
+              )}
+            </dl>
+
+            {/* Full-profile link — managers only */}
+            {isManager && (
+              <div className='flex flex-wrap items-center gap-3'>
+                {allowProfileEdit && !isArchived && (
+                  <>
+                    <Button
+                      variant='secondary'
+                      disabled={profileBusy}
+                      onClick={() => void editProfile()}
+                    >
+                      Edit Company
+                    </Button>
+                    {profileError && (
+                      <p role='alert' className='text-destructive text-sm'>
+                        {profileError}
+                      </p>
+                    )}
+                    <CompanyFormSheet
+                      open={!!editing}
+                      editing={editing}
+                      onClose={() => setEditing(undefined)}
+                      onSaved={() => void refreshProfile()}
+                    />
+                  </>
+                )}
+                <Link
+                  href={`${dashboard}/companies/${detail.company.id}`}
+                  className='text-primary text-sm hover:underline'
                 >
-                  Edit Company
-                </Button>
-                {profileError && (
-                  <p role='alert' className='text-destructive text-sm'>
-                    {profileError}
+                  View full profile →
+                </Link>
+              </div>
+            )}
+
+            {/* Role selector — hidden for archived companies */}
+            {!isArchived && (
+              <div className='space-y-1.5'>
+                <label htmlFor='detail-role' className='block text-sm font-semibold'>
+                  Role at this event
+                </label>
+                <Select
+                  id='detail-role'
+                  value={detail.role}
+                  disabled={savingRole}
+                  onValueChange={(next) => void changeRole(next as CompanyRole)}
+                  options={
+                    // Sales reps (non-managers) holding SPONSOR or BOTH cannot switch to EXHIBITOR
+                    // because that would strip the sponsorship. Filter that option out for them.
+                    !isManager && (detail.role === 'SPONSOR' || detail.role === 'BOTH')
+                      ? roleOptions.filter((o) => o.value !== 'EXHIBITOR')
+                      : roleOptions
+                  }
+                />
+                {roleError && (
+                  <p role='alert' className='text-destructive text-xs'>
+                    {roleError}
                   </p>
                 )}
-                <CompanyFormSheet
-                  open={!!editing}
-                  editing={editing}
-                  onClose={() => setEditing(undefined)}
-                  onSaved={() => void refreshProfile()}
-                />
-              </>
-            )}
-            <Link
-              href={`${dashboard}/companies/${detail.company.id}`}
-              className='text-primary text-sm hover:underline'
-            >
-              View full profile →
-            </Link>
-          </div>
-        )}
-
-        {/* Role selector — hidden for archived companies */}
-        {!isArchived && (
-          <div className='space-y-1.5'>
-            <label htmlFor='detail-role' className='block text-sm font-semibold'>
-              Role at this event
-            </label>
-            <Select
-              id='detail-role'
-              value={detail.role}
-              disabled={savingRole}
-              onValueChange={(next) => void changeRole(next as CompanyRole)}
-              options={
-                // Sales reps (non-managers) holding SPONSOR or BOTH cannot switch to EXHIBITOR
-                // because that would strip the sponsorship. Filter that option out for them.
-                !isManager && (detail.role === 'SPONSOR' || detail.role === 'BOTH')
-                  ? roleOptions.filter((o) => o.value !== 'EXHIBITOR')
-                  : roleOptions
-              }
-            />
-            {roleError && (
-              <p role='alert' className='text-destructive text-xs'>
-                {roleError}
-              </p>
-            )}
-          </div>
-        )}
-
-        {/* Contacts */}
-        <section aria-labelledby='contacts-heading'>
-          <h2 id='contacts-heading' className='mb-2 text-sm font-semibold'>
-            Contacts ({detail.contacts.length})
-          </h2>
-          {detail.contacts.length === 0 ? (
-            <p className='text-muted-foreground text-sm'>No contacts assigned to this event yet.</p>
-          ) : (
-            <ul className='space-y-2'>
-              {detail.contacts.map((c) => (
-                <li key={c.id} className='bg-muted rounded-lg px-3 py-2 text-sm'>
-                  <span className='font-medium'>{c.name}</span>
-                  {c.title && <span className='text-muted-foreground'> · {c.title}</span>}
-                  {c.email && (
-                    <div className='text-muted-foreground'>
-                      <a href={`mailto:${c.email}`} className='hover:underline'>
-                        {c.email}
-                      </a>
-                    </div>
-                  )}
-                  {c.whatsapp && <div className='text-muted-foreground text-xs'>{c.whatsapp}</div>}
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {isManager && !isArchived && (
-            <>
-              {contactAssignError && (
-                <p role='alert' className='text-destructive mt-2 text-xs'>
-                  {contactAssignError}
-                </p>
-              )}
-              <div className='mt-3'>
-                <EventContactAssignment
-                  eventId={eventId}
-                  companyId={companyId}
-                  revision={detail.revision}
-                  assignedContactIds={detail.contacts.map((c) => c.id)}
-                  onSaved={async () => {
-                    setContactAssignError(null);
-                    try {
-                      await refreshDetail();
-                    } catch (err) {
-                      setContactAssignError(
-                        err instanceof Error
-                          ? err.message
-                          : 'Contacts saved but failed to reload detail.'
-                      );
-                    }
-                  }}
-                />
               </div>
-            </>
-          )}
-        </section>
+            )}
 
-        <CompanySponsorship
-          archived={isArchived}
-          eventId={eventId}
-          companyId={companyId}
-          isManager={isManager}
-        />
-        {/* Log interaction — hidden for archived companies */}
-        {!isArchived && (
-          <section aria-labelledby='log-heading'>
-            <h2 id='log-heading' className='mb-2 text-sm font-semibold'>
-              Log interaction
-            </h2>
-            <form onSubmit={(e) => void handleLogInteraction(e)} className='space-y-3'>
-              <div className='flex gap-2'>
-                <div className='flex-1'>
-                  <label htmlFor='log-channel' className='sr-only'>
-                    Channel
-                  </label>
-                  <Select
-                    id='log-channel'
-                    value={channel}
-                    onValueChange={(v) => setChannel(v as InteractionChannel)}
-                    options={channelOptions}
-                    disabled={logging}
-                  />
-                </div>
-                {detail.contacts.length > 0 && (
-                  <div className='flex-1'>
-                    <label htmlFor='log-contact' className='sr-only'>
-                      Contact
-                    </label>
-                    <Select
-                      id='log-contact'
-                      value={contactId}
-                      onValueChange={setContactId}
-                      options={[
-                        { value: '', label: 'No contact' },
-                        ...detail.contacts.map((c) => ({ value: c.id, label: c.name }))
-                      ]}
-                      disabled={logging}
+            {/* Contacts */}
+            <section aria-labelledby='contacts-heading'>
+              <h2 id='contacts-heading' className='mb-2 text-sm font-semibold'>
+                Contacts ({detail.contacts.length})
+              </h2>
+              {detail.contacts.length === 0 ? (
+                <p className='text-muted-foreground text-sm'>
+                  No contacts assigned to this event yet.
+                </p>
+              ) : (
+                <ul className='space-y-2'>
+                  {detail.contacts.map((c) => (
+                    <li key={c.id} className='bg-muted rounded-lg px-3 py-2 text-sm'>
+                      <span className='font-medium'>{c.name}</span>
+                      {c.title && <span className='text-muted-foreground'> · {c.title}</span>}
+                      {c.email && (
+                        <div className='text-muted-foreground'>
+                          <a href={`mailto:${c.email}`} className='hover:underline'>
+                            {c.email}
+                          </a>
+                        </div>
+                      )}
+                      {c.whatsapp && (
+                        <div className='text-muted-foreground text-xs'>{c.whatsapp}</div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {isManager && !isArchived && (
+                <>
+                  {contactAssignError && (
+                    <p role='alert' className='text-destructive mt-2 text-xs'>
+                      {contactAssignError}
+                    </p>
+                  )}
+                  <div className='mt-3'>
+                    <EventContactAssignment
+                      eventId={eventId}
+                      companyId={companyId}
+                      revision={detail.revision}
+                      assignedContactIds={detail.contacts.map((c) => c.id)}
+                      onSaved={async () => {
+                        setContactAssignError(null);
+                        try {
+                          await refreshDetail();
+                        } catch (err) {
+                          setContactAssignError(
+                            err instanceof Error
+                              ? err.message
+                              : 'Contacts saved but failed to reload detail.'
+                          );
+                        }
+                      }}
                     />
                   </div>
-                )}
-              </div>
-              <div>
-                <label htmlFor='log-summary' className='sr-only'>
-                  Summary
-                </label>
-                <textarea
-                  id='log-summary'
-                  rows={3}
-                  placeholder='What happened?'
-                  value={summary}
-                  onChange={(e) => setSummary(e.target.value)}
-                  required
-                  disabled={logging}
-                  className={cn(
-                    controlClass,
-                    'placeholder:text-muted-foreground h-auto py-1.5 pointer-coarse:h-auto'
+                </>
+              )}
+            </section>
+
+            <CompanySponsorship
+              archived={isArchived}
+              eventId={eventId}
+              companyId={companyId}
+              isManager={isManager}
+            />
+            {/* Log interaction — hidden for archived companies */}
+            {!isArchived && (
+              <section aria-labelledby='log-heading'>
+                <h2 id='log-heading' className='mb-2 text-sm font-semibold'>
+                  Log interaction
+                </h2>
+                <form onSubmit={(e) => void handleLogInteraction(e)} className='space-y-3'>
+                  <div className='flex gap-2'>
+                    <div className='flex-1'>
+                      <label htmlFor='log-channel' className='sr-only'>
+                        Channel
+                      </label>
+                      <Select
+                        id='log-channel'
+                        value={channel}
+                        onValueChange={(v) => setChannel(v as InteractionChannel)}
+                        options={channelOptions}
+                        disabled={logging}
+                      />
+                    </div>
+                    {detail.contacts.length > 0 && (
+                      <div className='flex-1'>
+                        <label htmlFor='log-contact' className='sr-only'>
+                          Contact
+                        </label>
+                        <Select
+                          id='log-contact'
+                          value={contactId}
+                          onValueChange={setContactId}
+                          options={[
+                            { value: '', label: 'No contact' },
+                            ...detail.contacts.map((c) => ({ value: c.id, label: c.name }))
+                          ]}
+                          disabled={logging}
+                        />
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <label htmlFor='log-summary' className='sr-only'>
+                      Summary
+                    </label>
+                    <textarea
+                      id='log-summary'
+                      rows={3}
+                      placeholder='What happened?'
+                      value={summary}
+                      onChange={(e) => setSummary(e.target.value)}
+                      required
+                      disabled={logging}
+                      className={cn(
+                        controlClass,
+                        'placeholder:text-muted-foreground h-auto py-1.5 pointer-coarse:h-auto'
+                      )}
+                    />
+                  </div>
+                  {logError && (
+                    <p role='alert' className='text-destructive text-xs'>
+                      {logError}
+                    </p>
                   )}
-                />
-              </div>
-              {logError && (
-                <p role='alert' className='text-destructive text-xs'>
-                  {logError}
+                  <Button type='submit' disabled={logging || !summary.trim()}>
+                    {logging && (
+                      <Icons.spinner aria-hidden className='mr-1.5 size-3.5 animate-spin' />
+                    )}
+                    {logging ? 'Saving…' : 'Save interaction'}
+                  </Button>
+                </form>
+              </section>
+            )}
+
+            {/* Activity */}
+            <section aria-labelledby='activity-heading'>
+              <h2 id='activity-heading' className='mb-2 text-sm font-semibold'>
+                Activity
+              </h2>
+              {activity.items.length === 0 ? (
+                <p className='text-muted-foreground text-sm'>No activity recorded yet.</p>
+              ) : (
+                <ol className='space-y-2'>
+                  {activity.items.map((item) => (
+                    <li key={item.id} className='bg-muted rounded-lg px-3 py-2 text-sm'>
+                      <div className='flex items-center justify-between gap-2'>
+                        <span className='font-medium'>{channelLabels[item.channel]}</span>
+                        <time
+                          dateTime={item.occurredAt}
+                          className='text-muted-foreground shrink-0 text-xs'
+                        >
+                          {formatDate(item.occurredAt)}
+                        </time>
+                      </div>
+                      <p className='mt-0.5'>{item.summary}</p>
+                      <p className='text-muted-foreground mt-0.5 text-xs'>
+                        {item.authorName} · {formatDateTime(item.createdAt)}
+                      </p>
+                    </li>
+                  ))}
+                </ol>
+              )}
+              {/* A failed "load more" keeps the rows and the cursor, and offers to try again. */}
+              {activity.error && (
+                <p role='alert' className='text-destructive mt-2 text-xs'>
+                  {activity.error}{' '}
+                  <Button type='button' variant='ghost' onClick={() => void activity.loadMore()}>
+                    Retry
+                  </Button>
                 </p>
               )}
-              <Button type='submit' disabled={logging || !summary.trim()}>
-                {logging && <Icons.spinner aria-hidden className='mr-1.5 size-3.5 animate-spin' />}
-                {logging ? 'Saving…' : 'Save interaction'}
-              </Button>
-            </form>
-          </section>
+              {activity.nextCursor && !activity.error && (
+                <Button
+                  variant='ghost'
+                  className='mt-2 w-full'
+                  disabled={activity.loadingMore}
+                  onClick={() => void activity.loadMore()}
+                >
+                  {activity.loadingMore ? 'Loading…' : 'Load more'}
+                </Button>
+              )}
+            </section>
+          </div>
         )}
-
-        {/* Activity */}
-        <section aria-labelledby='activity-heading'>
-          <h2 id='activity-heading' className='mb-2 text-sm font-semibold'>
-            Activity
-          </h2>
-          {activity.items.length === 0 ? (
-            <p className='text-muted-foreground text-sm'>No activity recorded yet.</p>
-          ) : (
-            <ol className='space-y-2'>
-              {activity.items.map((item) => (
-                <li key={item.id} className='bg-muted rounded-lg px-3 py-2 text-sm'>
-                  <div className='flex items-center justify-between gap-2'>
-                    <span className='font-medium'>{channelLabels[item.channel]}</span>
-                    <time
-                      dateTime={item.occurredAt}
-                      className='text-muted-foreground shrink-0 text-xs'
-                    >
-                      {formatDate(item.occurredAt)}
-                    </time>
-                  </div>
-                  <p className='mt-0.5'>{item.summary}</p>
-                  <p className='text-muted-foreground mt-0.5 text-xs'>
-                    {item.authorName} · {formatDateTime(item.createdAt)}
-                  </p>
-                </li>
-              ))}
-            </ol>
-          )}
-          {/* A failed "load more" keeps the rows and the cursor, and offers to try again. */}
-          {activity.error && (
-            <p role='alert' className='text-destructive mt-2 text-xs'>
-              {activity.error}{' '}
-              <Button type='button' variant='ghost' onClick={() => void activity.loadMore()}>
-                Retry
-              </Button>
-            </p>
-          )}
-          {activity.nextCursor && !activity.error && (
-            <Button
-              variant='ghost'
-              className='mt-2 w-full'
-              disabled={activity.loadingMore}
-              onClick={() => void activity.loadMore()}
-            >
-              {activity.loadingMore ? 'Loading…' : 'Load more'}
-            </Button>
-          )}
-        </section>
       </div>
     </>
   );

@@ -1,7 +1,15 @@
 import { useEffect, useState, useCallback } from 'react';
 import { ApiError, apiClient } from '@/lib/api-client';
 
-export type Line = { label: string; quantity: number; unit: string };
+export type Line = {
+  department?: string | null;
+  ownerId?: string | null;
+  deadline?: string | null;
+  deadlineOffsetDays?: number | null;
+  label: string;
+  quantity: number;
+  unit: string;
+};
 export type Terms = {
   name: string;
   description: string;
@@ -21,7 +29,13 @@ export type Deal = Omit<Terms, 'deliverables'> &
     cancelledAt: string | null;
     deliverables: (Line & { id: string; completed: number })[];
   };
-type Catalogue = { currency: string; catalogueVersion: string; items: Offer[] };
+type Catalogue = {
+  members: { id: string; name: string }[];
+  startDate: string | null;
+  currency: string;
+  catalogueVersion: string;
+  items: Offer[];
+};
 
 function request<T>(eventId: string, path: string, body?: object) {
   return apiClient<T>(
@@ -79,6 +93,7 @@ export function useSponsorship(eventId: string, companyId?: string, currency?: s
   }
   return {
     data,
+    eventId,
     busy,
     error,
     save,

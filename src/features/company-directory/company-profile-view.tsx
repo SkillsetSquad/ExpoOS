@@ -6,6 +6,7 @@ import { PageHeader } from '@/components/layout/page-header';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { LoadingButton } from '@/components/ui/loading-button';
+import { TabBar } from '@/components/ui/tab-bar';
 import { archiveCompany, getCompanyProfile } from './api';
 import { CompanyFormSheet } from './company-form-sheet';
 import { ContactsTab } from './contacts-tab';
@@ -199,26 +200,11 @@ export function CompanyProfileView({
         </dl>
       </div>
 
-      {/* Tabs */}
-      <div className='flex gap-1 border-b' role='tablist'>
-        {(['overview', 'contacts', 'history', 'sponsorship'] as Tab[]).map((t) => (
-          <button
-            key={t}
-            type='button'
-            role='tab'
-            aria-selected={tab === t}
-            onClick={() => setTab(t)}
-            className={[
-              'px-3 py-2 text-sm font-medium rounded-t-md pointer-coarse:min-h-11 -mb-px border-b-2 transition-colors',
-              tab === t
-                ? 'border-primary text-foreground'
-                : 'border-transparent text-muted-foreground hover:text-foreground'
-            ].join(' ')}
-          >
-            {t.charAt(0).toUpperCase() + t.slice(1)}
-          </button>
-        ))}
-      </div>
+      <TabBar
+        tabs={['overview', 'contacts', 'history', 'sponsorship'] as const}
+        value={tab}
+        onChange={setTab}
+      />
 
       {tab === 'overview' && <OverviewTab profile={profile} />}
       {tab === 'contacts' && (

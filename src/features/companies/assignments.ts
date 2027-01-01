@@ -1,6 +1,7 @@
 import 'server-only';
 import { Prisma } from '@prisma/expoos-client';
 import { z } from 'zod';
+import { deliverySnapshot } from '@/features/deliverables/defaults';
 import {
   audit,
   workspaceSnapshot,
@@ -53,13 +54,17 @@ export function listAssignments(userId: string, eventId: string, companyId: stri
         confirmedAt: row.confirmedAt,
         cancelledAt: row.cancelledAt,
         benefits: row.benefits,
-        deliverables: row.deliverables.map(({ id, label, unit, quantity, completed }) => ({
-          id,
-          label,
-          unit,
-          quantity: Number(quantity),
-          completed: Number(completed)
-        }))
+        deliverables: row.deliverables.map(
+          ({ id, label, unit, quantity, completed, department, deadline }) => ({
+            department,
+            deadline: deadline?.toISOString().slice(0, 10) ?? null,
+            id,
+            label,
+            unit,
+            quantity: Number(quantity),
+            completed: Number(completed)
+          })
+        )
       }))
     };
   });
@@ -134,9 +139,12 @@ export async function confirmAgreement(
         .filter((l) => !l.deliverable)
         .map(({ label, quantity, unit }) => ({ label, quantity, unit })),
       deliverables: {
-        create: scaled
-          .filter((l) => l.deliverable)
-          .map(({ label, quantity, unit }, position) => ({ label, quantity, unit, position }))
+        create: await deliverySnapshot(
+          tx,
+          scaled.filter((l) => l.deliverable),
+          event.startDate,
+          member.user
+        )
       }
     }
   });
@@ -195,14 +203,42 @@ export function changeAssignment(
       await cancelAgreement(tx, member.user, row);
     } else {
       const item = await tx.sponsorshipDelivery.findFirst({
-        where: { id: data.deliverableId, assignmentId: row.id }
+        where: { id: data.deliverableId, assignmentId: row.id },
+        include: { owner: { select: { removedAt: true, user: { select: { disabled: true } } } } }
       });
       if (!item) throw new OperationError(404);
+      if (!manager && item.ownerId !== member.id) throw new OperationError(403);
+      if (
+        item.approval === 'IN_REVIEW' ||
+        item.approval === 'APPROVED' ||
+        !item.deadline ||
+        !item.owner ||
+        item.owner.removedAt ||
+        item.owner.user.disabled ||
+        !item.department
+      )
+        return stale();
       if (data.completed > item.quantity)
         throw new OperationError(400, 'Delivered quantity exceeds the agreed quantity.');
       await tx.sponsorshipDelivery.update({
         where: { id: item.id },
-        data: { completed: data.completed }
+        data: {
+          completed: data.completed,
+          revision: { increment: 1 },
+          status:
+            BigInt(data.completed) === item.quantity
+              ? 'COMPLETED'
+              : data.completed
+                ? 'IN_PROGRESS'
+                : 'PENDING',
+          history: {
+            create: {
+              actor: member.user.name,
+              actorId: member.user.id,
+              message: 'Delivered ' + data.completed + ' of ' + item.quantity
+            }
+          }
+        }
       });
       await audit(tx, {
         actor: member.user,

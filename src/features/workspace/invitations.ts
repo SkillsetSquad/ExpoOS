@@ -14,6 +14,7 @@ import {
   grantEventIds,
   replaceGrants,
   requireManager,
+  revokeDeliveryOwnership,
   validateGrants,
   workspaceTransaction,
   type Transaction
@@ -309,6 +310,11 @@ export async function acceptInvitation(userId: string, token: string | undefined
     if (existing) throw new OperationError(409, 'This account is already on the team.');
     if (invite.role === 'OWNER')
       throw new OperationError(409, 'This owner invitation is no longer valid.');
+    const previous = await tx.membership.findUnique({
+      where: { organizationId_userId: { organizationId, userId } },
+      select: { id: true }
+    });
+    if (previous) await revokeDeliveryOwnership(tx, previous.id);
     const membership = await tx.membership.upsert({
       where: { organizationId_userId: { organizationId, userId } },
       create: { organizationId, userId, role: invite.role },

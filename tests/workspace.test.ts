@@ -51,13 +51,26 @@ test('workspace writes require the request marker, configured host, and exact or
 });
 
 test('event areas reflect both staff assignments and organization-wide admin access', () => {
-  assert.deepEqual(eventAreasFor('OWNER', []), ['overview', 'leads', 'companies', 'check-in']);
-  assert.deepEqual(eventAreasFor('ADMIN', []), ['overview', 'leads', 'companies', 'check-in']);
+  assert.deepEqual(eventAreasFor('OWNER', []), [
+    'overview',
+    'leads',
+    'companies',
+    'deliverables',
+    'check-in'
+  ]);
+  assert.deepEqual(eventAreasFor('ADMIN', []), [
+    'overview',
+    'leads',
+    'companies',
+    'deliverables',
+    'check-in'
+  ]);
   assert.deepEqual(eventAreasFor('STAFF', []), []);
   assert.deepEqual(eventAreasFor('STAFF', ['CHECK_IN']), ['check-in']);
   assert.deepEqual(eventAreasFor('STAFF', ['SALES', 'CHECK_IN']), [
     'leads',
     'companies',
+    'deliverables',
     'check-in'
   ]);
   assert.equal(

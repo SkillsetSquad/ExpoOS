@@ -15,7 +15,7 @@ export async function requireCompanyEventAccess(db: Database, userId: string, ev
     throw new OperationError(404);
   const event = await db.event.findFirst({
     where: { id: eventId, organizationId: member.organizationId },
-    select: { id: true, currency: true }
+    select: { id: true, currency: true, startDate: true }
   });
   if (!event) throw new OperationError(404);
   return { member, manager, event };

@@ -1,5 +1,6 @@
 'use client';
 
+import { WinPackageDialog } from '@/features/deliverables/win-package-dialog';
 import dynamic from 'next/dynamic';
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -135,41 +136,55 @@ function LeadsContent({ eventId, initialPipeline, query }: Props & { query: stri
   const proposal = moveTarget?.stage.outcome === 'LOST' ? moveTarget.deal.proposal : null;
   const releases = proposal?.assignmentId && !proposal.assignmentCancelled ? proposal : null;
   const blocked = !!releases && !pipeline.manager;
-  const stageDialogs = moveTarget && (
-    <ConfirmDialog
-      title={
-        `Mark “${moveTarget.deal.name}” ` + (moveTarget.stage.outcome === 'LOST' ? 'lost' : 'won?')
-      }
-      description={
-        blocked
-          ? 'An owner or admin must mark this deal lost, because it releases a confirmed package.'
-          : releases
-            ? `Releases the confirmed ${releases.name} × ${releases.units} and freezes its delivery progress.`
-            : `Moves to ${moveTarget.stage.name}.`
-      }
-      confirmLabel={moveTarget.stage.outcome === 'LOST' ? 'Mark lost' : 'Mark won'}
-      confirmDisabled={blocked || (moveTarget.stage.outcome === 'LOST' && !reasonId)}
-      onConfirm={() => void commitMove(moveTarget.deal, moveTarget.stage.id, reasonId || undefined)}
-      onCancel={() => setMoveTarget(null)}
-    >
-      {moveTarget.stage.outcome === 'LOST'
-        ? (dialog) => (
-            <Field label='Lost reason'>
-              <Select
-                aria-label='Lost reason'
-                portalContainer={dialog}
-                value={reasonId}
-                onValueChange={setReasonId}
-                options={[
-                  { value: '', label: 'Select a reason' },
-                  ...pipeline.reasons.map(({ id, name }) => ({ value: id, label: name }))
-                ]}
-              />
-            </Field>
-          )
-        : undefined}
-    </ConfirmDialog>
-  );
+  const stageDialogs =
+    moveTarget?.stage.outcome === 'WON' && moveTarget.deal.proposal ? (
+      <WinPackageDialog
+        eventId={eventId}
+        manager={pipeline.manager}
+        deal={moveTarget.deal}
+        onConfirm={() => void commitMove(moveTarget.deal, moveTarget.stage.id)}
+        onCancel={() => setMoveTarget(null)}
+      />
+    ) : (
+      moveTarget && (
+        <ConfirmDialog
+          title={
+            `Mark “${moveTarget.deal.name}” ` +
+            (moveTarget.stage.outcome === 'LOST' ? 'lost' : 'won?')
+          }
+          description={
+            blocked
+              ? 'An owner or admin must mark this deal lost, because it releases a confirmed package.'
+              : releases
+                ? `Releases the confirmed ${releases.name} × ${releases.units} and freezes its delivery progress.`
+                : `Moves to ${moveTarget.stage.name}.`
+          }
+          confirmLabel={moveTarget.stage.outcome === 'LOST' ? 'Mark lost' : 'Mark won'}
+          confirmDisabled={blocked || (moveTarget.stage.outcome === 'LOST' && !reasonId)}
+          onConfirm={() =>
+            void commitMove(moveTarget.deal, moveTarget.stage.id, reasonId || undefined)
+          }
+          onCancel={() => setMoveTarget(null)}
+        >
+          {moveTarget.stage.outcome === 'LOST'
+            ? (dialog) => (
+                <Field label='Lost reason'>
+                  <Select
+                    aria-label='Lost reason'
+                    portalContainer={dialog}
+                    value={reasonId}
+                    onValueChange={setReasonId}
+                    options={[
+                      { value: '', label: 'Select a reason' },
+                      ...pipeline.reasons.map(({ id, name }) => ({ value: id, label: name }))
+                    ]}
+                  />
+                </Field>
+              )
+            : undefined}
+        </ConfirmDialog>
+      )
+    );
 
   const error = moveError || loadError;
 

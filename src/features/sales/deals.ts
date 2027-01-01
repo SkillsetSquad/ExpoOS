@@ -117,6 +117,8 @@ export async function saveDeal(ctx: Context, body: unknown) {
   )
     invalid('Choose an active event salesperson.');
   const snapshot = await terms(ctx, data, prior);
+  if (prior?.stage.outcome === 'WON' && snapshot && !prior.proposal)
+    invalid('Reopen the deal before adding a sponsorship package.');
   const value = snapshot
     ? new Total(snapshot.unitPrice).mul(snapshot.units).toFixed()
     : input(money, data.value);
@@ -219,6 +221,18 @@ export async function moveDeal(ctx: Context, body: unknown) {
       : null;
   if (target.outcome === 'LOST' && !lostReason) invalid('Choose a lost deal reason.');
   const proposal = deal.proposal;
+  if (
+    target.outcome === 'WON' &&
+    proposal &&
+    (!proposal.assignmentId || proposal.assignment?.cancelledAt)
+  ) {
+    if (!ctx.manager)
+      throw new OperationError(
+        403,
+        'An owner or admin must confirm the package before Sales can mark this deal won.'
+      );
+    await reserveProposal(ctx, deal);
+  }
   const released =
     target.outcome === 'LOST' && !proposal?.assignment?.cancelledAt ? proposal?.assignmentId : null;
   if (released) {
@@ -259,13 +273,21 @@ export async function moveDeal(ctx: Context, body: unknown) {
 
 export async function confirmDeal(ctx: Context, body: unknown) {
   requireAdmin(ctx);
-  const { tx, eventId, userId } = ctx;
+  const { tx } = ctx;
   const data = input(versioned, body);
   const deal = await findDeal(ctx, data);
   const p = deal.proposal;
   if (!p || deal.stage.outcome === 'LOST') invalid('Select a package on an active or won deal.');
   if (p.assignmentId && !p.assignment?.cancelledAt) return { saved: true };
   if (deal.revision !== data.revision) conflict();
+  await reserveProposal(ctx, deal);
+  await tx.salesDeal.update({ where: { id: deal.id }, data: { revision: { increment: 1 } } });
+  return { saved: true };
+}
+
+async function reserveProposal(ctx: Context, deal: Row) {
+  const { tx, eventId, userId } = ctx;
+  const p = deal.proposal!;
   if (p.assignment?.cancelledAt) {
     // A retry against the old confirmation must reload before reserving again.
     invalid('The linked agreement was cancelled. Save the proposal before confirming again.');
@@ -279,7 +301,5 @@ export async function confirmDeal(ctx: Context, body: unknown) {
     requestId: crypto.randomUUID()
   });
   await tx.salesProposal.update({ where: { dealId: deal.id }, data: { assignmentId } });
-  await tx.salesDeal.update({ where: { id: deal.id }, data: { revision: { increment: 1 } } });
   await logChange(ctx, deal, 'Agreement confirmed · ' + p.name);
-  return { saved: true };
 }

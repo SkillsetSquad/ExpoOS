@@ -29,7 +29,13 @@ ExpoOS is in early development. Here’s what works today.
 
 Open **Sales CRM** inside an event. Owners, admins and staff with Sales permission see all its deals. Owners, admins and staff with Sales permission can be assigned deals, and **My Deals** filters by the assigned salesperson. Sales staff can create a basic company and contact here or link an existing company. Only owners and admins can override a duplicate warning or change pipeline settings.
 
-A proposal captures the catalogue price and negotiated unit price. Only an explicit agreement confirmation by an owner or admin consumes package inventory. Closing a deal stops its reminders and leaves payments unchanged. Marking a deal Lost also releases its confirmed package, so only an owner or admin can do that. Record receipts and refunds separately in Companies.
+A proposal captures the catalogue price and negotiated unit price. An owner or admin can confirm an agreement early or mark a package deal Won to reserve inventory and create its deliverables in one step. Sales staff can mark package deals Won once confirmed. Closing a deal stops its reminders and leaves payments unchanged. Marking a deal Lost also releases its confirmed package, so only an owner or admin can do that. Record receipts and refunds separately in Companies.
+
+### Sponsor deliverables
+
+Set a department, team member and deadline for each package deliverable before confirming it. Use a fixed date or an offset from the event start. Confirmation freezes dates and quantities, so rescheduling the event or editing the catalogue leaves existing commitments intact.
+
+Open **Deliverables** inside the event. Owners and admins can assign work and review submissions. Sales can view the event list. Other team members see only their own assignments, without needing Sales access. Assignees and workspace administrators can attach private PDF, JPEG and PNG evidence, record progress and submit completed work. Reviewers can approve or request changes with a reason. Older deliveries keep their recorded quantities and require an administrator to fill in any missing assignment details.
 
 Follow-ups appear in the app using the event timezone. Deal attachments accept PDF, JPEG and PNG files up to 5 MB each. They are stored in PostgreSQL and included in database backups.
 

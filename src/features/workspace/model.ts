@@ -5,7 +5,7 @@ export const organizationId = 1;
 export const dashboard = '/admin/dashboard';
 export const workspaceHome = dashboard + '/overview';
 
-export const eventAreas = ['overview', 'leads', 'companies', 'check-in'] as const;
+export const eventAreas = ['overview', 'leads', 'companies', 'deliverables', 'check-in'] as const;
 export type EventArea = (typeof eventAreas)[number];
 export type WorkspaceRole = 'OWNER' | 'ADMIN' | 'STAFF';
 export type EventPermission = 'SALES' | 'CHECK_IN';
@@ -50,7 +50,7 @@ export function canManageRole(actor: WorkspaceRole, target: WorkspaceRole): bool
 export function eventAreasFor(role: WorkspaceRole, grants: EventPermission[]): EventArea[] {
   if (managesWorkspace(role)) return [...eventAreas];
   const areas: EventArea[] = [];
-  if (grants.includes('SALES')) areas.push('leads', 'companies');
+  if (grants.includes('SALES')) areas.push('leads', 'companies', 'deliverables');
   if (grants.includes('CHECK_IN')) areas.push('check-in');
   return areas;
 }
