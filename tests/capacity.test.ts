@@ -81,7 +81,7 @@ test('a multi-day pass uses every day it covers, and the fullest day refuses it'
   };
   const taken = [place(null, 1, [days[1]])];
   assert.equal(refused(limits, taken, place(null, 1, [days[0]])), null);
-  assert.equal(refused(limits, taken, place(null, 1)), `Venue full on ${days[1]}`);
+  assert.equal(refused(limits, taken, place(null, 1)), 'Venue full on Mar 2, 2027');
 });
 
 test('the total counts people, however many days they come', () => {

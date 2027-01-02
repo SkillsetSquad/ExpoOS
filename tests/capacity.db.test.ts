@@ -254,7 +254,7 @@ async function mailed(subject: RegExp) {
     await assert.rejects(issue(event.id, sponsor, 'five'), /Sponsors allocation full/);
     await assert.rejects(
       limits(event.id, { days: [{ day: '2099-01-01', capacity: 1 }] }),
-      /2099-01-01/
+      /Jan 1, 2099/
     );
     await limits(event.id, { days: [{ day: '2099-01-02', capacity: 3 }] });
     const { capacity } = await ticketDashboard('owner', event.id);

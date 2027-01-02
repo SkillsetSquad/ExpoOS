@@ -14,8 +14,8 @@ import {
 } from '@/components/ui/sheet';
 import { panelClass } from '@/features/workspace/components/form-styles';
 import { Field } from '@/features/workspace/components/forms';
+import { formatDate } from '@/lib/calendar';
 import { ticketRequest, type Allocation, type CapacityView, type TicketDashboard } from './api';
-import { formatStamp } from './format';
 import { Checkbox, ErrorText, message } from './ui-shared';
 
 const countingOptions = [
@@ -32,6 +32,7 @@ const policyOptions = [
 ];
 const link = 'text-primary min-h-11 px-2 text-sm underline';
 
+const dayText = (day: string) => formatDate(day, { dateStyle: 'medium' });
 const limitText = (value: number | null) => (value === null ? 'No limit' : String(value));
 const toText = (value: number | null) => (value === null ? '' : String(value));
 const toLimit = (value: string) => (value.trim() === '' ? null : Number(value));
@@ -133,14 +134,12 @@ function CountField({
 
 function LimitsSheet({
   eventId,
-  timezone,
   total,
   view,
   onClose,
   onSaved
 }: {
   eventId: string;
-  timezone: string;
   total: number | null;
   view: CapacityView;
   onClose: () => void;
@@ -209,7 +208,7 @@ function LimitsSheet({
           {view.days.map((row) => (
             <CountField
               key={row.day}
-              label={formatStamp(row.day, timezone)}
+              label={dayText(row.day)}
               placeholder={daily.trim() || 'No limit'}
               value={days[row.day] ?? ''}
               onChange={(value) => setDays((current) => ({ ...current, [row.day]: value }))}
@@ -239,7 +238,7 @@ function LimitsSheet({
         label='Public registration for free tickets'
         hint={
           view.emailReady
-            ? 'Visitors register on the public page and receive their ticket code by email.'
+            ? 'Visitors register on the public page, confirm their email and receive a ticket code.'
             : 'Set up outgoing email under Organization first.'
         }
         checked={checkout}
@@ -404,7 +403,7 @@ export function CapacityPanel({
           <ul className='divide-y'>
             {view.allocations.map((allocation) => (
               <li key={allocation.id} className='flex flex-wrap items-center gap-x-3 py-2'>
-                <div className='min-w-0 flex-1'>
+                <div className='min-w-0 flex-1 basis-56'>
                   <p className='font-semibold break-words'>{allocation.name}</p>
                   <p className='text-muted-foreground text-xs'>
                     {allocation.counting === 'PER_DAY' ? 'Per day' : 'Whole event'}
@@ -447,7 +446,7 @@ export function CapacityPanel({
           <ul className='divide-y'>
             {view.days.map((row) => (
               <li key={row.day} className='flex flex-wrap justify-between gap-x-3 py-2 text-sm'>
-                <span className='font-semibold'>{formatStamp(row.day, event.timezone)}</span>
+                <span className='font-semibold'>{dayText(row.day)}</span>
                 <span className='tabular-nums'>{usage(row.used, row.held, row.capacity)}</span>
               </li>
             ))}
@@ -472,7 +471,6 @@ export function CapacityPanel({
       {sheet?.kind === 'limits' && (
         <LimitsSheet
           eventId={event.id}
-          timezone={event.timezone}
           total={event.capacity}
           view={view}
           onClose={() => setSheet(null)}

@@ -1,4 +1,9 @@
 /** Capacity arithmetic: which places are taken, and which limit a change would break. */
+import { formatDate } from '@/lib/calendar';
+
+/** An event day as people read it, such as "Mar 12, 2027". */
+const dayName = (day: string) => formatDate(day, { dateStyle: 'medium' });
+
 export type Counting = 'PER_DAY' | 'EVENT';
 
 export type Limits = {
@@ -92,8 +97,8 @@ export function overflow(limits: Limits, places: Place[]) {
   }
   for (const { day, capacity, used, committed } of counts.days) {
     if (capacity === null) continue;
-    const limit = `the venue capacity on ${day}`;
-    check(`day:${day}`, used - capacity, limit, `Venue full on ${day}`);
+    const limit = `the venue capacity on ${dayName(day)}`;
+    check(`day:${day}`, used - capacity, limit, `Venue full on ${dayName(day)}`);
     check(`day:${day}:committed`, committed - capacity, limit, setAside);
   }
   return broken;
@@ -130,12 +135,12 @@ export function stockLevels(
   const counts = tally(limits, places);
   if (limits.total !== null) check('event', 'Event capacity', counts.total, limits.total);
   for (const { day, used, capacity } of counts.days)
-    if (capacity !== null) check(`day:${day}`, `Venue on ${day}`, used, capacity);
+    if (capacity !== null) check(`day:${day}`, `Venue on ${dayName(day)}`, used, capacity);
   for (const a of counts.allocations) {
     const label = `${a.name} allocation`;
     if (a.counting === 'PER_DAY' && limits.days.length)
       limits.days.forEach(({ day }, i) =>
-        check(`allocation:${a.id}:${day}`, `${label} on ${day}`, a.byDay[i], a.capacity)
+        check(`allocation:${a.id}:${day}`, `${label} on ${dayName(day)}`, a.byDay[i], a.capacity)
       );
     else check(`allocation:${a.id}`, label, a.used, a.capacity);
   }
