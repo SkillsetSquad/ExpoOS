@@ -1,19 +1,14 @@
 import 'server-only';
 
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { getAuth } from '@/features/auth/api/data/provider';
-import {
-  audit,
-  activeOwner,
-  workspaceTransaction,
-  type Transaction
-} from '@/features/workspace/data';
+import { audit, workspaceTransaction, type Transaction } from '@/features/workspace/data';
 import { organizationId, type AuditAction } from '@/features/workspace/model';
 import { emailAddress, input } from '@/features/workspace/validation';
 import { OperationError } from '@/server/entrypoint-policy';
 import { decryptSmtpPassword, encryptSmtpPassword, readEmailSettings } from './data';
 import { configuredTransport } from './delivery';
+import { renderOutgoingEmail } from './template-delivery';
+import { confirmEmailPassword, limitEmailRequests, requireEmailOwner } from './settings-access';
 import { isSmtpHostname, SmtpError, runSmtp } from './smtp';
 
 const secured = z.object({
@@ -37,33 +32,11 @@ const smtpDetails = secured.extend({
   fromName: z.string().trim().max(100).refine(noControls, 'Enter a valid sender name.')
 });
 
-async function owner(db: Transaction, userId: string) {
-  if (!(await activeOwner(db, { id: userId, disabled: false }))) throw new OperationError(403);
-  return db.user.findUniqueOrThrow({
-    where: { id: userId },
-    select: { id: true, name: true, email: true }
-  });
-}
-
-async function limit(tx: Transaction) {
-  const key = 'email-settings/' + organizationId;
-  const now = Date.now();
-  const last = await tx.rateLimit.findUnique({ where: { key } });
-  const current = last && now - Number(last.lastRequest) < 60_000;
-  if (current && last.count >= 5)
-    throw new OperationError(429, 'Too many email settings requests. Try again in a minute.');
-  await tx.rateLimit.upsert({
-    where: { key },
-    create: { id: randomUUID(), key, count: 1, lastRequest: now },
-    update: current ? { count: { increment: 1 } } : { count: 1, lastRequest: now }
-  });
-}
-
-async function begin(userId: string, revision: number) {
+async function begin(userId: string, revision: number, purpose?: 'test') {
   return workspaceTransaction(async (tx) => {
-    const user = await owner(tx, userId);
+    const user = await requireEmailOwner(tx, userId);
     const settings = await currentSettings(tx, revision);
-    await limit(tx);
+    await limitEmailRequests(tx, purpose);
     return { user, settings };
   });
 }
@@ -73,16 +46,6 @@ async function currentSettings(db: Transaction, revision: number) {
   if ((settings?.revision ?? 0) !== revision)
     throw new OperationError(409, 'Email settings changed. Reload the page and try again.');
   return settings;
-}
-
-async function confirmPassword(headers: Headers, password: string) {
-  try {
-    const result = await (await getAuth()).api.verifyPassword({ headers, body: { password } });
-    if (result.status) return;
-  } catch {
-    // Return a stable message and never log the password or the library error.
-  }
-  throw new OperationError(403, 'Enter your current password to change email settings.');
 }
 
 type Patch = {
@@ -113,7 +76,7 @@ async function changeSettings(
   ) => Promise<void>
 ) {
   return workspaceTransaction(async (tx) => {
-    const user = await owner(tx, userId);
+    const user = await requireEmailOwner(tx, userId);
     const settings = await currentSettings(tx, revision);
     await change(tx, settings);
     await audit(tx, { action, actor: user });
@@ -137,7 +100,7 @@ export async function saveSmtp(userId: string, headers: Headers, body: unknown) 
   const { revision, currentPassword, hostname, username, fromAddress, fromName } = submitted;
   const port = submitted.port === '465' ? 465 : 587;
   const { settings } = await begin(userId, revision);
-  await confirmPassword(headers, currentPassword);
+  await confirmEmailPassword(headers, currentPassword);
   let password = submitted.password;
   if (!password) {
     if (
@@ -163,7 +126,7 @@ export async function saveSmtp(userId: string, headers: Headers, body: unknown) 
 export async function disconnectSmtp(userId: string, headers: Headers, body: unknown) {
   const { revision, currentPassword } = input(secured.strict(), body);
   await begin(userId, revision);
-  await confirmPassword(headers, currentPassword);
+  await confirmEmailPassword(headers, currentPassword);
   await changeSettings(userId, revision, 'email.disconnected', (tx) =>
     writeSettings(tx, {
       hostname: null,
@@ -178,7 +141,7 @@ export async function disconnectSmtp(userId: string, headers: Headers, body: unk
 
 export async function testSmtp(userId: string, body: unknown) {
   const { revision } = input(secured.pick({ revision: true }).strict(), body);
-  const { settings, user } = await begin(userId, revision);
+  const { settings, user } = await begin(userId, revision, 'test');
   let smtp;
   try {
     smtp = configuredTransport(settings);
@@ -186,11 +149,10 @@ export async function testSmtp(userId: string, body: unknown) {
     throw new OperationError(400, 'Enter and save the SMTP password again.');
   }
   if (!smtp) throw new OperationError(409, 'Save your SMTP settings first.');
-  await smtpRequest(smtp, {
-    to: user.email,
-    subject: 'ExpoOS test email',
-    text: 'Your SMTP server accepted this test email from ExpoOS.'
-  });
+  await smtpRequest(
+    smtp,
+    await renderOutgoingEmail('smtp-test', { to: user.email, name: user.name })
+  );
 }
 
 export async function changeVerification(userId: string, headers: Headers, body: unknown) {
@@ -199,7 +161,7 @@ export async function changeVerification(userId: string, headers: Headers, body:
     body
   );
   const { settings } = await begin(userId, revision);
-  await confirmPassword(headers, currentPassword);
+  await confirmEmailPassword(headers, currentPassword);
   if ((settings?.verificationRequired ?? true) === verificationRequired) return;
   await changeSettings(
     userId,

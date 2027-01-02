@@ -118,6 +118,8 @@ The first owner can sign up and sign in before email is configured. For a fresh 
 
 After signing in as the owner, open **Organization → Email**. Enter the public SMTP hostname, account credentials, and an authorized sender address. Choose STARTTLS on port 587 or TLS on port 465. **Verify and save** checks the connection and login. **Send test email** sends a message to the owner's account address. Check that inbox to confirm delivery.
 
+Open **Organization → Email → Email templates** to edit the subject and message for team invitations, verification, password resets, and SMTP tests. Use the visual editor or HTML source and preview the result with sample data. Variables such as `{{firstname}}` and `{{organizationname}}` are filled in when sending. You can move or rename required action buttons. ExpoOS supplies their links.
+
 Email verification is required for invited users by default. The owner can change it in the same panel. Invitees still need an invitation for their address when verification is off. Turning verification back on signs out unverified team members until they verify their address or complete an emailed password reset.
 
 When upgrading from the ZeptoMail API, apply the database migration and save SMTP settings in the dashboard before resuming email delivery. The release replaces the `ZEPTOMAIL_*` and `AUTH_DISABLE_EMAIL_VERIFICATION` environment settings. Review the dashboard verification policy if the previous installation used the override. If you rotate `BETTER_AUTH_SECRET`, enter the SMTP password again to encrypt it with the new key.

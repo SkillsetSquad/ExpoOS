@@ -4,7 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { appOrigin, localAuth } from '@/features/auth/config';
 import { verificationRequired } from '@/features/email/data';
-import { sendAuthMail } from '@/features/auth/api/data/mail';
+import { sendTemplateEmail } from '@/features/email/template-delivery';
 import { getPrisma } from '@/server/db/prisma';
 import { OperationError } from '@/server/entrypoint-policy';
 import {
@@ -125,12 +125,7 @@ export async function authorizeInviteSignup(request: Request, body: unknown) {
 export async function deliverInvitation({ id, email, token, tokenDigest }: Delivery) {
   let delivery: 'SENT' | 'UNCONFIRMED' = 'UNCONFIRMED';
   try {
-    await sendAuthMail(email, {
-      subject: 'You’re invited to ExpoOS',
-      body: 'You’ve been invited to join an ExpoOS team. This invitation expires in seven days.',
-      button: 'Open invitation',
-      link: appOrigin + '/invite#' + token
-    });
+    await sendTemplateEmail('invitation', { to: email, actionUrl: appOrigin + '/invite#' + token });
     delivery = 'SENT';
   } catch {
     // Unconfigured mail and ambiguous delivery both allow a manual resend.

@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { createApiKey, revokeApiKey } from '@/features/api/keys';
 import { changeVerification, disconnectSmtp, saveSmtp, testSmtp } from '@/features/email/settings';
+import {
+  prepareVisualTemplate,
+  previewEmailTemplate,
+  updateEmailTemplate
+} from '@/features/email/template-settings';
 import { defineRoute } from '@/server/entrypoints';
 import { CookieResult, OperationError } from '@/server/entrypoint-policy';
 import {
@@ -35,6 +40,14 @@ export const POST = defineRoute('signed-in', async ({ params, body, request }, i
     case 'email-test':
       await testSmtp(userId, body);
       return { accepted: true };
+    case 'email-template-visual':
+      return prepareVisualTemplate(userId, body);
+    case 'email-template-preview':
+      return previewEmailTemplate(userId, body);
+    case 'email-template-save':
+      return updateEmailTemplate(userId, request!.headers, body);
+    case 'email-template-restore':
+      return updateEmailTemplate(userId, request!.headers, body, true);
     case 'email-verification':
       await changeVerification(userId, request!.headers, body);
       return { saved: true };

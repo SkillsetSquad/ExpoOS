@@ -15,7 +15,7 @@ import { getPrisma } from '@/server/db/prisma';
 import type { PrismaClient } from '@prisma/expoos-client';
 import { verificationRequired } from '@/features/email/data';
 import { appOrigin, localAuth } from '../../config';
-import { sendAuthMail } from './mail';
+import { sendTemplateEmail } from '@/features/email/template-delivery';
 
 /** Runs the work once the response has gone, so its duration reveals nothing to the caller. */
 async function afterResponse(task: () => Promise<void>) {
@@ -86,11 +86,10 @@ function buildAuth({ db, secret, verificationDisabled }: AuthSettings) {
           const link = new URL('/sign-in', appOrigin);
           link.searchParams.set('reset', token);
           if (invited) link.searchParams.set('invite', '1');
-          await sendAuthMail(user.email, {
-            subject: 'Reset your password',
-            body: 'Choose a new password for your account. If you did not ask for this, ignore this email.',
-            button: 'Set a new password',
-            link: link.href
+          await sendTemplateEmail('password-reset', {
+            to: user.email,
+            name: user.name,
+            actionUrl: link.href
           });
         })
     },
@@ -101,11 +100,10 @@ function buildAuth({ db, secret, verificationDisabled }: AuthSettings) {
           sendOnSignIn: true,
           autoSignInAfterVerification: false,
           sendVerificationEmail: async ({ user, url }) => {
-            await sendAuthMail(user.email, {
-              subject: 'Confirm your email',
-              body: 'Confirm that this address is yours. If you did not create an account, ignore this email.',
-              button: 'Confirm email',
-              link: url
+            await sendTemplateEmail('verification', {
+              to: user.email,
+              name: user.name,
+              actionUrl: url
             });
           }
         },

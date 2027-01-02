@@ -77,6 +77,8 @@ export const auditLabels = {
   'sales.deal': 'Sales deal changed',
   'organization.created': 'Organization set up',
   'organization.updated': 'Organization settings updated',
+  'email.template_saved': 'Email template saved',
+  'email.template_restored': 'Default email template restored',
   'email.configured': 'SMTP settings saved',
   'email.disconnected': 'SMTP disconnected',
   'email.verification_required': 'Email verification required',

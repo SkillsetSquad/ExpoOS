@@ -1,7 +1,8 @@
 'use client';
 
+import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -191,6 +192,12 @@ export function EmailSettingsPanel({
             Test emails go to {ownerEmail} using the saved settings.
           </p>
         )}
+        <Link
+          href='/admin/dashboard/organization/email-templates'
+          className={buttonVariants({ variant: 'outline' })}
+        >
+          Email templates
+        </Link>
       </FormSection>
       <FormSection title='Email verification'>
         <p className='text-muted-foreground text-sm'>

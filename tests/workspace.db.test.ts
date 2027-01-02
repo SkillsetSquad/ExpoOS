@@ -19,7 +19,7 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { readFile } from 'node:fs/promises';
-import { startMailFixture, testSmtp } from './fixtures/smtp';
+import { startMailFixture, testSmtp, type FixtureMail } from './fixtures/smtp';
 import { encryptSmtpPassword, emailSettingsView } from '@/features/email/data';
 import {
   changeVerification,
@@ -29,6 +29,13 @@ import {
 } from '@/features/email/settings';
 import { isPublicSmtpAddress, runSmtp } from '@/features/email/smtp';
 import { POST as postWorkspace } from '@/app/api/workspace/[operation]/route';
+import {
+  emailTemplateViews,
+  prepareVisualTemplate,
+  previewEmailTemplate,
+  updateEmailTemplate
+} from '@/features/email/template-settings';
+import { emailTemplates, templateKinds } from '@/features/email/templates';
 import { POST as openInvitation } from '@/app/api/invitations/open/route';
 import { POST as postAuth } from '@/app/api/auth/[...all]/route';
 import {
@@ -78,7 +85,7 @@ import type { PrismaClient } from '@prisma/expoos-client';
 
 const url = process.env.TEST_DATABASE_URL;
 const organization = { name: 'Test Expo', currency: 'USD', timezone: 'UTC' };
-const mailbox: { to: string; text: string }[] = [];
+const mailbox: FixtureMail[] = [];
 const password = 'a-long-test-password';
 
 function database(name: string, run: (db: PrismaClient) => Promise<void>) {
@@ -1072,6 +1079,161 @@ test('SMTP address classification allows public IPv4 and IPv6 only', () => {
       );
     }
   );
+  database(
+    'owners can preview, save and restore templates with revision protection',
+    async (db) => {
+      const first = await signup(address('template-owner'));
+      const cookie = first.headers.getSetCookie()[0]!.split(';')[0];
+      const headers = new Headers({ cookie, host: appHost, origin: appOrigin });
+      const owner = await db.user.findUniqueOrThrow({
+        where: { email: address('template-owner') }
+      });
+      const draft = {
+        kind: 'invitation',
+        subject: 'Welcome to {{organizationname}}',
+        html: '<div data-email-action="true">Join now</div><p>Hi {{firstname}}!</p>'
+      };
+
+      const views = await emailTemplateViews(owner.id);
+      assert.deepEqual(
+        views.map((view) => view.kind),
+        [...templateKinds]
+      );
+      assert.ok(views.every((view) => !view.custom && view.revision === 0));
+      await createUser(db, 'other-admin');
+      await db.membership.create({
+        data: { organizationId, userId: 'other-admin', role: 'ADMIN' }
+      });
+      const source = { kind: draft.kind, html: '<p>Draft without its button</p>' };
+      await assert.rejects(prepareVisualTemplate('other-admin', source), { status: 403 });
+      await assert.rejects(previewEmailTemplate('other-admin', draft), { status: 403 });
+      assert.deepEqual(await prepareVisualTemplate(owner.id, source), { html: source.html });
+      await assert.rejects(
+        updateEmailTemplate('other-admin', headers, {
+          ...draft,
+          currentPassword: password,
+          revision: 0
+        }),
+        { status: 403 }
+      );
+
+      const preview = await previewEmailTemplate(owner.id, draft);
+      assert.equal(preview.subject, 'Welcome to Example Events');
+      assert.ok(!preview.html.includes('href='));
+      assert.ok(preview.text.includes('Hi Jamie!'));
+      assert.equal(await db.emailTemplate.count(), 0);
+
+      await assert.rejects(
+        updateEmailTemplate(owner.id, headers, { ...draft, currentPassword: 'wrong', revision: 0 }),
+        { status: 403 }
+      );
+      const saved = await updateEmailTemplate(owner.id, headers, {
+        ...draft,
+        currentPassword: password,
+        revision: 0
+      });
+      assert.equal(saved.revision, 1);
+      assert.equal(saved.custom, true);
+      await assert.rejects(
+        updateEmailTemplate(owner.id, headers, {
+          ...draft,
+          currentPassword: password,
+          revision: 0
+        }),
+        { status: 409 }
+      );
+      const restored = await updateEmailTemplate(
+        owner.id,
+        headers,
+        { kind: draft.kind, currentPassword: password, revision: 1 },
+        true
+      );
+      assert.equal(restored.revision, 2);
+      assert.equal(restored.custom, false);
+      assert.equal(restored.html, emailTemplates.invitation.html);
+      assert.deepEqual(
+        (
+          await db.auditEntry.findMany({
+            where: { action: { startsWith: 'email.template_' } },
+            orderBy: { createdAt: 'asc' }
+          })
+        ).map(({ action }) => action),
+        ['email.template_saved', 'email.template_restored']
+      );
+    }
+  );
+
+  database(
+    'all SMTP messages use their active template and preserve original action URLs',
+    async (db) => {
+      const first = await signup(address('mail-owner'));
+      const cookie = first.headers.getSetCookie()[0]!.split(';')[0];
+      const headers = new Headers({ cookie, host: appHost, origin: appOrigin });
+      const owner = await db.user.findUniqueOrThrow({ where: { email: address('mail-owner') } });
+      await saveSmtp(owner.id, headers, {
+        ...testSmtp,
+        revision: 0,
+        currentPassword: password,
+        port: '587',
+        fromName: ''
+      });
+      for (const kind of templateKinds) {
+        const marker =
+          kind === 'smtp-test' ? '' : '<div data-email-action="true">Continue with ExpoOS</div>';
+        await updateEmailTemplate(owner.id, headers, {
+          kind,
+          currentPassword: password,
+          revision: 0,
+          subject: kind + ' • {{firstname}}',
+          html: marker + '<p>Hi {{firstname}}, this message is for {{recipientemail}}.</p>'
+        });
+      }
+      await sendSmtpTest(owner.id, { revision: 1 });
+      const email = address('template-invitee');
+      const token = await invite(owner.id, 'template-invitee');
+      const invitation = mailbox.find(({ subject }) => subject === 'invitation • there');
+      assert.ok(invitation);
+      assert.ok(invitation.html.includes(appOrigin + '/invite#' + token));
+      assert.ok(
+        invitation.html.indexOf('Continue with ExpoOS') < invitation.html.indexOf('Hi there')
+      );
+
+      await authPost(
+        'sign-up/email',
+        { email, name: 'Jamie Chen', password },
+        inviteCookieName + '=' + token
+      );
+      const verification = mailbox.find(({ subject }) => subject === 'verification • Jamie');
+      assert.ok(verification?.text.includes('Hi Jamie'));
+      const verifyUrl = verification?.text
+        .split(/\s+/)
+        .find((part) => part.startsWith(appOrigin + '/api/auth/verify-email?'));
+      assert.ok(verifyUrl);
+      await authEndpoint({
+        params: {},
+        query: {},
+        body: undefined,
+        request: new Request(verifyUrl, { headers: { host: appHost } })
+      });
+      const user = await db.user.findUniqueOrThrow({ where: { email } });
+      assert.equal(user.emailVerified, true);
+      await acceptInvitation(user.id, token);
+
+      await authPost('request-password-reset', { email });
+      const reset = mailbox.find(({ subject }) => subject === 'password-reset • Jamie');
+      assert.ok(reset?.html.includes('Continue with ExpoOS'));
+      const resetToken = emailed(email, /reset=([\w-]+)/);
+      assert.ok(resetToken);
+      assert.equal(
+        (await authPost('reset-password', { token: resetToken, newPassword: password })).status,
+        200
+      );
+      assert.ok(
+        mailbox.some(({ to, subject }) => to === owner.email && subject === 'smtp-test • First')
+      );
+    }
+  );
+
   database('one concurrent first-owner signup creates an account and signs it in', async (db) => {
     assert.equal((await signup(address('outside'), {}, 'https://other.example')).status, 403);
     assert.equal((await signup(address('invalid'), { password: 'short' })).status, 400);

@@ -17,7 +17,9 @@ export const testSmtp = {
   fromAddress: 'expoos@example.test'
 };
 
-export async function startMailFixture(mailbox: { to: string; text: string }[]) {
+export type FixtureMail = { to: string; text: string; subject: string; html: string };
+
+export async function startMailFixture(mailbox: FixtureMail[]) {
   const folder = await mkdtemp(join(tmpdir(), 'expoos-smtp-'));
   let key: Buffer;
   let cert: Buffer;
@@ -71,7 +73,12 @@ export async function startMailFixture(mailbox: { to: string; text: string }[]) 
         void simpleParser(stream)
           .then((message) => {
             for (const recipient of session.envelope.rcptTo)
-              mailbox.push({ to: recipient.address, text: message.text ?? '' });
+              mailbox.push({
+                to: recipient.address,
+                text: message.text ?? '',
+                subject: message.subject ?? '',
+                html: message.html || ''
+              });
             callback(null, 'Accepted');
           })
           .catch((error: Error) => callback(error));

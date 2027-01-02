@@ -109,18 +109,19 @@ enum InviteDelivery {
 }
 
 model Organization {
-  id          Int          @id @default(1)
-  name        String
-  currency    String
-  timezone    String
-  members     Membership[]
-  events      Event[]
-  invitations Invitation[]
-  audit       AuditEntry[]
-  companies   Company[]
-  attendees   Attendee[]
-  apiKeys     ApiKey[]
-  email       EmailSettings?
+  id             Int             @id @default(1)
+  name           String
+  currency       String
+  timezone       String
+  members        Membership[]
+  events         Event[]
+  invitations    Invitation[]
+  audit          AuditEntry[]
+  companies      Company[]
+  attendees      Attendee[]
+  apiKeys        ApiKey[]
+  email          EmailSettings?
+  emailTemplates EmailTemplate[]
 }
 
 model EmailSettings {
@@ -134,6 +135,17 @@ model EmailSettings {
   passwordEncrypted    String?
   fromAddress          String?
   fromName             String?
+}
+
+model EmailTemplate {
+  organizationId Int
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  kind           String
+  revision       Int          @default(1)
+  subject        String?
+  html           String?
+
+  @@id([organizationId, kind])
 }
 
 enum EventStatus {
