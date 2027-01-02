@@ -6,6 +6,7 @@ import sharp from 'sharp';
 import type { PrismaClient } from '@prisma/expoos-client';
 import { createApiKey, revokeApiKey } from '@/features/api/keys';
 import type { Operation } from '@/features/api/define';
+import { updateForm } from '@/features/forms/service';
 import { findDocs, keyedGroups, matchRoutes } from '@/features/api/registry';
 import { handleApi } from '@/features/api/router';
 import { allScopes, requestsPerMinute } from '@/features/api/scopes';
@@ -574,17 +575,142 @@ function form(fields: Record<string, string | File>) {
         params: shop,
         body: { requestId: uuid(), ticketTypeId: pass.id }
       });
+    const formDefinition = {
+      title: 'Questions',
+      sections: [{ key: 'questions', title: 'Questions' }],
+      fields: [
+        {
+          key: 'meal',
+          section: 'questions',
+          type: 'dropdown',
+          label: 'Lunch choice',
+          required: true,
+          filterable: true,
+          options: [{ key: 'vegetarian', label: 'Vegetarian lunch' }]
+        }
+      ]
+    };
+    const template = await call('form-templates/create-template', {
+      body: { title: 'Template', requestId: uuid() }
+    });
+    const tp = { formId: template.id };
+    await call('form-templates/list-templates');
+    await call('form-templates/get-template', { params: tp });
+    const savedTemplate = await call('form-templates/save-template', {
+      params: tp,
+      body: { requestId: uuid(), revision: template.revision, definition: formDefinition }
+    });
+    await call('form-templates/duplicate-template', {
+      params: tp,
+      body: { requestId: uuid(), revision: savedTemplate.revision, title: 'Template copy' }
+    });
+    const formDraft = await call('forms/create-form', {
+      params: shop,
+      body: { title: 'Attendee questions', requestId: uuid(), templateId: template.id }
+    });
+    await call('form-templates/archive-template', {
+      params: tp,
+      body: { requestId: uuid(), revision: savedTemplate.revision, reason: 'Old template' }
+    });
+    const fp = { eventId, formId: formDraft.id };
+    await call('forms/list-forms', { params: shop });
+    await call('forms/get-form', { params: fp });
+    const savedForm = await call('forms/save-form', {
+      params: fp,
+      body: { requestId: uuid(), revision: formDraft.revision, definition: formDefinition }
+    });
+    const copy = await call('forms/duplicate-form', {
+      params: fp,
+      body: { requestId: uuid(), revision: savedForm.revision, title: 'Questions copy' }
+    });
+    await call('forms/archive-form', {
+      params: { eventId, formId: copy.id },
+      body: { requestId: uuid(), revision: copy.revision, reason: 'Unused' }
+    });
+    await call('forms/preview-form', { params: fp, body: { answers: { meal: 'vegetarian' } } });
+
     const dropped = await reserve();
     await call('reservations/list-reservations', { params: shop });
     await call('reservations/release-reservation', {
       params: { eventId, reservationId: dropped.id }
     });
+    const publish = { requestId: uuid(), revision: savedForm.revision };
+    const version = await call('forms/publish-form', { params: fp, body: publish });
+    assert.deepEqual(await call('forms/publish-form', { params: fp, body: publish }), version);
     const reserved = await reserve();
+    const rp = { eventId, reservationId: reserved.id };
+    const pinned = await call('reservations/get-reservation-forms', { params: rp });
+    assert.equal(pinned.items[0].versionId, version.id);
+
+    const revised = await call('forms/save-form', {
+      params: fp,
+      body: {
+        requestId: uuid(),
+        revision: version.revision,
+        definition: {
+          ...formDefinition,
+          fields: [
+            {
+              ...formDefinition.fields[0],
+              label: 'New lunch label',
+              options: [{ key: 'vegan', label: 'Vegan lunch' }]
+            }
+          ]
+        }
+      }
+    });
+    const nextVersion = await call('forms/publish-form', {
+      params: fp,
+      body: { requestId: uuid(), revision: revised.revision }
+    });
+    await call('forms/list-versions', { params: fp });
+    const confirmation = { firstName: 'Ria', email: 'ria@example.test' };
+    for (const answers of [undefined, [{ versionId: nextVersion.id, values: { meal: 'vegan' } }]]) {
+      const response = await send(
+        key,
+        'POST',
+        '/events/' + eventId + '/reservations/' + reserved.id + '/confirm',
+        {
+          ...confirmation,
+          ...(answers ? { answers } : {})
+        }
+      );
+      assert.equal(response.status, 400);
+    }
     const seated = await call('reservations/confirm-reservation', {
-      params: { eventId, reservationId: reserved.id },
-      body: { firstName: 'Ria', email: 'ria@example.test' }
+      params: rp,
+      body: {
+        ...confirmation,
+        answers: [{ versionId: version.id, values: { meal: 'vegetarian' } }]
+      }
     });
     assert.equal(seated.status, 'issued');
+    const stored = await db.formSubmission.findFirstOrThrow({ include: { registration: true } });
+    assert.equal(stored.versionId, version.id);
+    assert.deepEqual(stored.registration.answers, [
+      { question: 'Lunch choice', answer: 'Vegetarian lunch' }
+    ]);
+    const filtered = await call('forms/filter-answers', {
+      params: shop,
+      query: { versionId: version.id, field: 'meal', value: 'vegetarian' }
+    });
+    assert.deepEqual(filtered.items, [{ id: stored.id, registrationId: stored.registrationId }]);
+    const withdrawing = await reserve();
+    const nextPin = await db.formPin.findFirstOrThrow({ where: { holdId: withdrawing.id } });
+    assert.equal(nextPin.versionId, nextVersion.id);
+    await call('forms/withdraw-version', {
+      params: fp,
+      body: {
+        requestId: uuid(),
+        revision: nextVersion.revision,
+        versionId: nextVersion.id,
+        reason: 'Choice list corrected'
+      }
+    });
+    assert.ok(
+      (await db.ticketHold.findUniqueOrThrow({ where: { id: withdrawing.id } })).releasedAt
+    );
+    assert.equal(await db.formSubmission.count(), 1);
     await call('ticket-types/release-cancelled-places', { params: shop });
     await call('ticket-types/list-capacity-movements', { params: shop });
     await call('ticket-types/set-ticket-capacity', {
@@ -758,6 +884,52 @@ function form(fields: Record<string, string | File>) {
     assert.equal(await status('PATCH', '/organization', { name: 'Mine' }), 403);
     // A permission the key was never given.
     assert.equal(await status('GET', '/events/' + a + '/deals'), 403);
+
+    const inA = '/events/' + a + '/forms';
+    const inB = '/events/' + b + '/forms';
+    assert.equal(await status('GET', inA), 403);
+    const { key: editor } = await makeKey('owner', {
+      allEvents: false,
+      eventIds: [a],
+      scopes: ['forms:write']
+    });
+    const otherForm = (await post(inB, { title: 'Hidden form', requestId: uuid() })).body.id;
+    const importedTemplate = (
+      await post('/form-templates', { title: 'Shared template', requestId: uuid() })
+    ).body.id;
+    assert.equal(await status('GET', inA, undefined, editor), 200);
+    assert.equal(await status('GET', inA + '/' + otherForm, undefined, editor), 404);
+    assert.equal(await status('GET', inB, undefined, editor), 404);
+    assert.equal(await status('GET', '/form-templates', undefined, editor), 403);
+    assert.equal(
+      await status(
+        'POST',
+        inA,
+        { title: 'Scoped copy', templateId: importedTemplate, requestId: uuid() },
+        editor
+      ),
+      404
+    );
+    assert.equal(
+      await status(
+        'GET',
+        inA + '/answers?versionId=' + otherForm + '&field=meal&value=a',
+        undefined,
+        editor
+      ),
+      403
+    );
+
+    const formManager = await createMember(db, 'form-manager', 'STAFF');
+    await db.event.update({ where: { id: a }, data: { managerId: formManager.id } });
+    await assert.rejects(
+      updateForm('form-manager', a, 'create', null, {
+        title: 'Unauthorized template copy',
+        templateId: importedTemplate,
+        requestId: uuid()
+      }),
+      { status: 403 }
+    );
 
     // A known person can register, without the key learning anything about them.
     const person = await db.attendee.findFirstOrThrow();

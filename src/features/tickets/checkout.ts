@@ -4,6 +4,8 @@ import { z } from 'zod';
 import type { Event, TicketType } from '@prisma/expoos-client';
 import { conflict, emailKey, fields, invalid, missing } from '@/features/attendees/common';
 import { submittedAttendee } from '@/features/attendees/registrations';
+import { heldForms, validateHeldForms, versionAnswers } from '@/features/forms/pins';
+import type { VersionAnswers } from '@/features/forms/definition';
 import { sendEmail } from '@/features/email/delivery';
 import type { Transaction } from '@/features/workspace/data';
 import { input, recordId } from '@/features/workspace/validation';
@@ -31,6 +33,7 @@ const holdBody = z.strictObject({
 });
 const confirmBody = z.strictObject({
   requestId,
+  answers: versionAnswers.optional(),
   code: z.string().trim().max(20).optional(),
   ...fields.pick({ firstName: true, lastName: true, email: true }).shape
 });
@@ -116,7 +119,14 @@ function findHold(tx: Transaction, eventId: string, id: string) {
 }
 
 /** Emails a code for a reservation that is still running. Registers nobody. */
-async function sendCode(slug: unknown, id: string, email: string, limit: number, now: Date) {
+async function sendCode(
+  slug: unknown,
+  id: string,
+  email: string,
+  limit: number,
+  now: Date,
+  answers?: VersionAnswers[]
+) {
   const key = emailKey(email);
   const address = createHash('sha256').update(key).digest('hex');
   if (!(await withinLimit('checkout/email/' + address, limit, now))) throw tooMany();
@@ -126,6 +136,7 @@ async function sendCode(slug: unknown, id: string, email: string, limit: number,
     if (row?.confirmedAt) return conflict('This reservation was already used.');
     if (!row || row.releasedAt || row.expiredAt || row.expiresAt <= (await capacityNow(tx)))
       return conflict(expired);
+    await validateHeldForms(tx, row, answers);
     return {
       eventId: event.id,
       subject: `Your code for ${event.name}`,
@@ -138,8 +149,8 @@ async function sendCode(slug: unknown, id: string, email: string, limit: number,
 
 /** Without a code, sends one. With the right code, registers the person it was sent to. */
 async function confirm(slug: unknown, body: unknown, limits: typeof checkoutLimits, now: Date) {
-  const { requestId: id, code, ...person } = input(confirmBody, body);
-  if (!code) return sendCode(slug, id, person.email, limits.email, now);
+  const { requestId: id, code, answers, ...person } = input(confirmBody, body);
+  if (!code) return sendCode(slug, id, person.email, limits.email, now, answers);
   if (!(await withinLimit('checkout/code/' + id.toLowerCase(), limits.code, now))) throw tooMany();
   const key = emailKey(person.email);
   const mail = await capacityTransaction(async (tx): Promise<Mail> => {
@@ -176,6 +187,7 @@ async function confirm(slug: unknown, body: unknown, limits: typeof checkoutLimi
     }
     if (held.releasedAt || held.expiredAt || held.expiresAt <= clock) return conflict(expired);
     if (!openToVisitors(event, ticket)) return unavailable();
+    await validateHeldForms(tx, held, answers);
     const { attendee, saved } = await submittedAttendee(tx, actor, person, source);
     const occupied = await tx.ticketIssuance.findFirst({
       where: { eventId: event.id, attendeeId: attendee.id, state: { in: ['PENDING', 'ISSUED'] } },
@@ -192,6 +204,7 @@ async function confirm(slug: unknown, body: unknown, limits: typeof checkoutLimi
     const issued = await confirmHold(tx, actor, held, attendee, {
       complimentary: false,
       saved,
+      answers,
       source
     });
     await queueStockAlerts(tx, event);
@@ -237,5 +250,21 @@ export async function checkout(
   if (operation === 'hold') return hold(slug, body, client, limits.holds);
   if (operation === 'confirm') return confirm(slug, body, limits, now);
   if (operation === 'release') return release(slug, body);
+  if (operation === 'forms') {
+    const { requestId: id } = input(releaseBody, body);
+    return capacityTransaction(async (tx) => {
+      const event = await openEvent(tx, slug);
+      const row = await findHold(tx, event.id, id);
+      if (
+        !row ||
+        row.confirmedAt ||
+        row.releasedAt ||
+        row.expiredAt ||
+        row.expiresAt <= (await capacityNow(tx))
+      )
+        return conflict(expired);
+      return { items: await heldForms(tx, row) };
+    });
+  }
   return missing();
 }

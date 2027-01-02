@@ -1,14 +1,17 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import dynamic from 'next/dynamic';
 import { PageShell } from '@/components/layout/page-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Field } from '@/features/workspace/components/forms';
 import { publicTickets, publicUnlock, type PublicTicket } from './api';
 import { formatStamp, priceText } from './format';
-import { RegisterSheet } from './ui-register';
 import { ErrorText, StatusTag, message } from './ui-shared';
+
+// Most visitors only look, so the sheet and its form checks load when someone registers.
+const RegisterSheet = dynamic(() => import('./ui-register').then((m) => m.RegisterSheet));
 
 function Detail({ title, text }: { title: string; text: string }) {
   if (!text) return null;

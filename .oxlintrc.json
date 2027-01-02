@@ -24,6 +24,7 @@
     "no-console": ["warn", { "allow": ["warn", "error"] }],
     "no-unused-vars": ["warn", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }],
     "no-unused-expressions": "warn",
+    "no-underscore-dangle": ["warn", { "allow": ["_all", "_count"] }],
     "@typescript-eslint/no-explicit-any": "error",
 
     "react/react-in-jsx-scope": "off",

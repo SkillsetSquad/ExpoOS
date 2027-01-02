@@ -10,6 +10,9 @@ import {
   SheetHeader,
   SheetTitle
 } from '@/components/ui/sheet';
+import { FormRenderer } from '@/features/forms/renderer';
+import { compile, evaluate, type Values } from '@/features/forms/definition';
+import type { PinnedForm } from '@/features/forms/pins';
 import { Field } from '@/features/workspace/components/forms';
 import { publicCheckout, type PublicTicket } from './api';
 import { ErrorText, message } from './ui-shared';
@@ -46,6 +49,8 @@ export function RegisterSheet({
   /** A confirmation may have got through without its reply, so a retry must stay possible. */
   const [tried, setTried] = useState(false);
   const [error, setError] = useState('');
+  const [forms, setForms] = useState<PinnedForm[] | null>(null);
+  const [answers, setAnswers] = useState<Record<string, Values>>({});
 
   const hold = useCallback(
     () =>
@@ -54,9 +59,13 @@ export function RegisterSheet({
         requestId: requestId.current,
         ...(token ? { token } : {})
       })
-        .then(({ expiresIn }) => {
+        .then(async ({ expiresIn }) => {
           setNow(Date.now());
           setDeadline(Date.now() + expiresIn * 1000);
+          const { items } = await publicCheckout<{ items: PinnedForm[] }>(slug, 'forms', {
+            requestId: requestId.current
+          });
+          setForms(items);
         })
         .catch((err) => setError(message(err, 'Could not reserve a place.'))),
     [slug, ticket.id, token]
@@ -76,6 +85,8 @@ export function RegisterSheet({
 
   function again() {
     requestId.current = crypto.randomUUID();
+    setForms(null);
+    setAnswers({});
     setDeadline(null);
     setTried(false);
     setVerifying(false);
@@ -93,7 +104,13 @@ export function RegisterSheet({
   }
 
   async function confirm(withCode?: string) {
-    if (sending || deadline === null) return;
+    if (sending || deadline === null || forms === null) return;
+    const responses = forms.map(({ versionId, definition }) => {
+      const result = evaluate(compile(definition).ordered, answers[versionId] ?? {}, true);
+      return { versionId, values: result.accepted, error: result.issues[0]?.message };
+    });
+    const firstError = responses.find(({ error }) => error)?.error;
+    if (firstError) return setError(firstError);
     setSending(true);
     setError('');
     setResent(false);
@@ -103,6 +120,9 @@ export function RegisterSheet({
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         email: email.trim(),
+        ...(responses.length
+          ? { answers: responses.map(({ versionId, values }) => ({ versionId, values })) }
+          : {}),
         ...(withCode ? { code: withCode } : {})
       });
       if (status === 'sent') setSent(true);
@@ -150,11 +170,22 @@ export function RegisterSheet({
             <Button onClick={again}>Reserve again</Button>
             <ErrorText>{error}</ErrorText>
           </div>
-        ) : deadline === null ? (
+        ) : deadline === null || forms === null ? (
           <div className='mt-4 space-y-4'>
             {error ? (
               <>
                 <ErrorText>{error}</ErrorText>
+                {/* The place is held but its questions did not load. The same request finds it. */}
+                {deadline !== null && (
+                  <Button
+                    onClick={() => {
+                      setError('');
+                      void hold();
+                    }}
+                  >
+                    Try again
+                  </Button>
+                )}
                 <Button variant='outline' onClick={close}>
                   Close
                 </Button>
@@ -238,6 +269,16 @@ export function RegisterSheet({
                     onChange={(e) => setEmail(e.target.value)}
                   />
                 </Field>
+                {forms.map(({ versionId, definition }) => (
+                  <FormRenderer
+                    key={versionId}
+                    definition={definition}
+                    values={answers[versionId] ?? {}}
+                    onChange={(values) =>
+                      setAnswers((current) => ({ ...current, [versionId]: values }))
+                    }
+                  />
+                ))}
               </>
             )}
             <ErrorText>{error}</ErrorText>

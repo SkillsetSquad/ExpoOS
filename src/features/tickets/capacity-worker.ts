@@ -73,16 +73,17 @@ export async function runCapacityWorker() {
   await dispatchCapacityMail();
 }
 
+async function tick() {
+  try {
+    await runCapacityWorker();
+  } catch (error) {
+    console.error('ExpoOS capacity worker failed', error);
+  } finally {
+    setTimeout(tick, 30_000).unref();
+  }
+}
+
 export function startCapacityWorker() {
   if (process.env.CAPACITY_WORKER === 'off') return;
-  async function tick() {
-    try {
-      await runCapacityWorker();
-    } catch (error) {
-      console.error('ExpoOS capacity worker failed', error);
-    } finally {
-      setTimeout(tick, 30_000).unref();
-    }
-  }
   setTimeout(tick, 30_000).unref();
 }

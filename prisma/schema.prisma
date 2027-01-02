@@ -122,6 +122,7 @@ model Organization {
   apiKeys        ApiKey[]
   email          EmailSettings?
   emailTemplates EmailTemplate[]
+  forms          Form[]
 }
 
 model EmailSettings {
@@ -192,6 +193,8 @@ model Event {
   dayCapacities      EventDayCapacity[]
   allocations        CapacityAllocation[]
   ticketHolds        TicketHold[]
+  forms              Form[]
+  formBindings       FormBinding[]
   stockAlerts        StockAlert[]
   inventoryMovements InventoryMovement[]
   waitlistEntries    WaitlistEntry[]
@@ -220,6 +223,7 @@ model Event {
   ticketCredentials  TicketCredential[]
   ticketIssuances    TicketIssuance[]
 
+  @@unique([organizationId, id])
   @@index([managerId])
   @@index([organizationId, createdAt, id])
 }
@@ -745,7 +749,9 @@ model AttendeeRegistration {
   /// When the place was given back. Empty while it still counts against capacity.
   releasedAt   DateTime?        @db.Timestamptz(3)
   tickets      TicketIssuance[]
+  submissions  FormSubmission[]
 
+  @@unique([eventId, id])
   @@index([attendeeId, registeredAt])
   @@index([eventId, registeredAt])
 }
@@ -879,7 +885,10 @@ model TicketType {
   eventHolds      TicketHold[]    @relation("HoldEventTicket")
   eventWaitlist   WaitlistEntry[] @relation("WaitlistEventTicket")
 
+  formBindings    FormBinding[]
+
   @@index([allocationId])
+
   @@unique([eventId, id])
 }
 
@@ -994,12 +1003,14 @@ model TicketHold {
   expiredAt   DateTime?       @db.Timestamptz(3)
   footprint   Json?
   offer       WaitlistEntry?
+  formPins    FormPin[]
   confirmedAt DateTime?       @db.Timestamptz(3)
   issuanceId  String?
   issuance    TicketIssuance? @relation(fields: [issuanceId], references: [id], onDelete: SetNull)
   createdAt   DateTime        @default(now()) @db.Timestamptz(3)
 
   @@unique([eventId, requestId])
+  @@unique([eventId, id])
   @@index([eventId, expiresAt])
   @@index([ticketId, expiresAt])
   @@index([clientKey, expiresAt])
@@ -1089,4 +1100,123 @@ model CapacityReceipt {
   createdAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@id([eventId, operation, requestId])
+}
+
+model Form {
+  id             String        @id @default(cuid())
+  organizationId Int
+  organization   Organization  @relation(fields: [organizationId], references: [id])
+  eventId        String?
+  event          Event?        @relation(fields: [organizationId, eventId], references: [organizationId, id], onDelete: Restrict)
+  title          String
+  draft          Json
+  revision       Int           @default(0)
+  archivedAt     DateTime?     @db.Timestamptz(3)
+  versions       FormVersion[]
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+
+  @@unique([eventId, id])
+  @@index([organizationId, eventId, createdAt, id])
+}
+
+model FormVersion {
+  id          String           @id @default(cuid())
+  eventId     String
+  formId      String
+  form        Form             @relation(fields: [eventId, formId], references: [eventId, id])
+  version     Int
+  title       String
+  schemaHash  String
+  sections    Json
+  publishedAt DateTime         @default(now()) @db.Timestamptz(3)
+  publishedBy String
+  withdrawnAt DateTime?        @db.Timestamptz(3)
+  fields      FormField[]
+  bindings    FormBinding[]
+  pins        FormPin[]
+  submissions FormSubmission[]
+
+  @@unique([formId, version])
+  @@unique([eventId, id])
+}
+
+model FormField {
+  versionId  String
+  version    FormVersion @relation(fields: [versionId], references: [id])
+  logicalKey String
+  sectionKey String
+  position   Int
+  definition Json
+
+  @@id([versionId, logicalKey])
+  @@index([versionId, position])
+}
+
+model FormBinding {
+  eventId   String
+  event     Event       @relation(fields: [eventId], references: [id])
+  scope     String
+  ticketId  String?
+  ticket    TicketType? @relation(fields: [eventId, ticketId], references: [eventId, id])
+  versionId String
+  version   FormVersion @relation(fields: [eventId, versionId], references: [eventId, id])
+
+  @@id([eventId, scope])
+  @@index([versionId])
+}
+
+model FormPin {
+  eventId   String
+  holdId    String
+  hold      TicketHold  @relation(fields: [eventId, holdId], references: [eventId, id], onDelete: Cascade)
+  scope     String
+  versionId String
+  version   FormVersion @relation(fields: [eventId, versionId], references: [eventId, id])
+
+  @@id([holdId, scope])
+  @@index([versionId])
+}
+
+model FormSubmission {
+  id             String               @id @default(cuid())
+  eventId        String
+  registrationId String
+  registration   AttendeeRegistration @relation(fields: [eventId, registrationId], references: [eventId, id])
+  versionId      String
+  version        FormVersion          @relation(fields: [eventId, versionId], references: [eventId, id])
+  answers        Json
+  validatedAt    DateTime             @default(now()) @db.Timestamptz(3)
+  index          AnswerIndex[]
+
+  @@unique([registrationId, versionId])
+  @@unique([eventId, id])
+}
+
+model AnswerIndex {
+  eventId      String
+  submissionId String
+  submission   FormSubmission @relation(fields: [eventId, submissionId], references: [eventId, id], onDelete: Cascade)
+  fieldKey     String
+  ordinal      Int
+  text         String?
+  number       Float?
+  flag         Boolean?
+  date         DateTime?      @db.Date
+
+  @@id([submissionId, fieldKey, ordinal])
+  @@index([eventId, fieldKey, text, submissionId])
+  @@index([eventId, fieldKey, number, submissionId])
+  @@index([eventId, fieldKey, flag, submissionId])
+  @@index([eventId, fieldKey, date, submissionId])
+}
+
+model FormCommand {
+  scope     String
+  actorId   String
+  requestId String
+  digest    String
+  result    Json
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@id([scope, actorId, requestId])
 }

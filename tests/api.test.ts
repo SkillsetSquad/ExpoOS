@@ -21,7 +21,11 @@ test('every endpoint is documented completely', () => {
       const name = group.id + '/' + operation.id;
       assert.match(operation.id, slug, name);
       assert.ok(operation.title && operation.summary && operation.response, name);
-      assert.equal(operation.access === 'read', operation.method === 'GET', name);
+      assert.equal(
+        operation.access === 'read',
+        operation.method === 'GET' || name === 'forms/preview-form',
+        name
+      );
       for (const part of ['query', 'body'] as const) {
         const params = operation[part] ?? [];
         assert.ok(

@@ -11,6 +11,14 @@ import {
   page,
   type Actor
 } from '@/features/attendees/common';
+import {
+  heldForms,
+  pinForms,
+  saveHeldForms,
+  validateHeldForms,
+  versionAnswers
+} from '@/features/forms/pins';
+import type { VersionAnswers } from '@/features/forms/definition';
 import { submittedAttendee } from '@/features/attendees/registrations';
 import { workspaceSnapshot, type Transaction } from '@/features/workspace/data';
 import { input, recordId } from '@/features/workspace/validation';
@@ -77,7 +85,7 @@ export async function createHold(
   const { event, state } = await claimTicket(tx, eventId, ticket, { now });
   if (state.status !== 'AVAILABLE') conflict(state.reason + '.');
   const { durationMinutes, ...fields } = data;
-  return tx.ticketHold.create({
+  const hold = await tx.ticketHold.create({
     data: {
       ...fields,
       eventId,
@@ -86,6 +94,8 @@ export async function createHold(
       expiresAt: new Date(now.getTime() + (durationMinutes ?? event.holdMinutes) * 60_000)
     }
   });
+  await pinForms(tx, hold);
+  return hold;
 }
 
 export async function releaseHold(tx: Transaction, hold: TicketHold) {
@@ -114,6 +124,7 @@ export async function confirmHold(
     paymentReference?: string;
     saved?: Parameters<typeof createIssuance>[5]['saved'];
     source?: string;
+    answers?: VersionAnswers[];
   }
 ) {
   const { eventId } = hold;
@@ -121,6 +132,8 @@ export async function confirmHold(
   const now = await capacityNow(tx);
   hold = await tx.ticketHold.findUniqueOrThrow({ where: { id: hold.id } });
   if (status(hold, now) !== 'reserved') conflict(expired);
+  const { answers, ...details } = data;
+  const validated = await validateHeldForms(tx, hold, answers);
   const offer =
     hold.source === 'WAITLIST'
       ? await tx.waitlistEntry.findFirst({
@@ -152,10 +165,11 @@ export async function confirmHold(
   if (taken >= ticket.inventory) conflict('Ticket inventory exhausted.');
   if (full) conflict(full + '.');
   const issued = await createIssuance(tx, actor, event, ticket, attendee, {
-    ...data,
+    ...details,
     requestId: 'hold-' + hold.id,
     registration
   });
+  await saveHeldForms(tx, actor, eventId, issued.registrationId!, validated);
   await tx.ticketHold.update({ where: { id: hold.id }, data: { issuanceId: issued.id } });
   if (offer)
     await tx.waitlistEntry.update({
@@ -185,6 +199,16 @@ export async function releaseReservation(ctx: TicketContext, body: unknown) {
   return { ...view(hold, await capacityNow(ctx.tx)), status: 'released' };
 }
 
+export function reservationForms(userId: string, eventId: string, id: string) {
+  return workspaceSnapshot(async (tx) => {
+    const ctx = await ticketAccess(tx, userId, eventId);
+    requireTicketPermission(ctx.canIssue);
+    const hold = await findHold(ctx, input(recordId, id));
+    if (status(hold, await capacityNow(tx)) !== 'reserved') conflict(expired);
+    return { items: await heldForms(tx, hold) };
+  });
+}
+
 const confirmation = z.object({
   id: recordId,
   registrationId: recordId.optional(),
@@ -192,6 +216,7 @@ const confirmation = z.object({
   lastName: z.string().optional(),
   email: z.string().optional(),
   complimentary: z.boolean().default(false),
+  answers: versionAnswers.optional(),
   paymentReference: z.string().trim().min(1).max(160).optional()
 });
 const details = fields.pick({ firstName: true, lastName: true, email: true });
@@ -199,7 +224,7 @@ const details = fields.pick({ firstName: true, lastName: true, email: true });
 export async function confirmReservation(ctx: TicketContext, body: unknown) {
   requireTicketPermission(ctx.canIssue);
   const { tx, event, actor } = ctx;
-  const { id, registrationId, complimentary, paymentReference, ...rest } = input(
+  const { id, registrationId, complimentary, paymentReference, answers, ...rest } = input(
     confirmation,
     body
   );
@@ -233,7 +258,8 @@ export async function confirmReservation(ctx: TicketContext, body: unknown) {
   const issued = await confirmHold(tx, actor, hold, attendee, {
     complimentary,
     paymentReference: ticket.pricing === 'PAID' && !complimentary ? paymentReference : undefined,
-    saved
+    saved,
+    answers
   });
   return { id: issued.id, status: 'issued', code: issued.code };
 }

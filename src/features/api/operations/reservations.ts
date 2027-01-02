@@ -1,10 +1,10 @@
 import 'server-only';
 import { updateTickets } from '@/features/tickets/dashboard';
-import { reservationList } from '@/features/tickets/holds';
+import { reservationForms, reservationList } from '@/features/tickets/holds';
 import { OperationError } from '@/server/entrypoint-policy';
 import type { ApiKeyPrincipal } from '../keys';
 import { grants } from '../scopes';
-import { bool, int, sample, str, type Group } from '../define';
+import { bool, int, list, sample, str, type Group } from '../define';
 
 type Body = Record<string, unknown>;
 
@@ -73,6 +73,38 @@ export const reservationGroup: Group = {
       }
     },
     {
+      id: 'get-reservation-forms',
+      title: 'Get reservation forms',
+      method: 'GET',
+      path: '/events/{eventId}/reservations/{reservationId}/forms',
+      access: 'read',
+      summary: 'Returns the immutable form definitions pinned by this running reservation.',
+      notes: ['Server-assigned hidden values are left out.'],
+      response: {
+        items: [
+          {
+            versionId: sample.formVersion,
+            definition: {
+              title: 'Registration questions',
+              sections: [{ key: 'questions', title: 'Questions' }],
+              fields: [
+                {
+                  key: 'meal',
+                  section: 'questions',
+                  type: 'dropdown',
+                  label: 'Meal',
+                  required: true,
+                  filterable: true,
+                  options: [{ key: 'vegetarian', label: 'Vegetarian' }]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      run: ({ userId, params }) => reservationForms(userId, params.eventId, params.reservationId)
+    },
+    {
       id: 'confirm-reservation',
       title: 'Confirm a reservation',
       method: 'POST',
@@ -83,9 +115,11 @@ export const reservationGroup: Group = {
         'Also needs the attendees:write permission.',
         'Name the holder with registrationId, or with firstName and email.',
         'A paid ticket needs paymentReference once you have taken the payment, or complimentary.',
-        'Confirming again for the same person returns the same ticket.'
+        'Confirming again for the same person returns the same ticket.',
+        'Send answers when Get reservation forms returns required questions.'
       ],
       body: [
+        list('answers', 'Pinned form answers as {versionId, values} objects.'),
         str('registrationId', 'An active registration for this event.'),
         str('firstName', 'The holder, when there is no registrationId.'),
         str('lastName', 'Optional.'),

@@ -5,6 +5,7 @@ import { attendeeGroup } from './operations/attendees';
 import { companyGroup } from './operations/companies';
 import { deliverableGroup } from './operations/deliverables';
 import { eventCompanyGroup } from './operations/event-companies';
+import { formGroup, formTemplateGroup } from './operations/forms';
 import { eventGroup } from './operations/events';
 import { publicGroup } from './operations/public-website';
 import { registrationGroup } from './operations/registrations';
@@ -23,6 +24,8 @@ export const keyedGroups: Group[] = [
   ticketGroup,
   reservationGroup,
   registrationGroup,
+  formGroup,
+  formTemplateGroup,
   attendeeGroup,
   companyGroup,
   eventCompanyGroup,

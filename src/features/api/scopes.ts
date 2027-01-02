@@ -8,6 +8,7 @@ export const resources = {
   sponsorship: { label: 'Sponsorship', write: true, allEventsOnly: false },
   sales: { label: 'Sales CRM', write: true, allEventsOnly: false },
   deliverables: { label: 'Deliverables', write: true, allEventsOnly: false },
+  forms: { label: 'Registration forms', write: true, allEventsOnly: false },
   attendees: { label: 'Attendees', write: true, allEventsOnly: false },
   team: { label: 'Team', write: true, allEventsOnly: true },
   activity: { label: 'Activity log', write: false, allEventsOnly: true }

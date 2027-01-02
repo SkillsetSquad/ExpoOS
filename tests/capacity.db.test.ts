@@ -7,6 +7,9 @@ import type { PrismaClient } from '@prisma/expoos-client';
 import { changeRegistration } from '@/features/attendees/registrations';
 import { saveAttendee } from '@/features/attendees/records';
 import { encryptSmtpPassword } from '@/features/email/data';
+import { filterAnswers } from '@/features/forms/filters';
+import { updateForm } from '@/features/forms/service';
+import type { PinnedForm } from '@/features/forms/pins';
 import { announceStock } from '@/features/tickets/alerts';
 import type { TicketForm } from '@/features/tickets/api';
 import { activeHolds, capacityTransaction, lockCapacity } from '@/features/tickets/capacity';
@@ -41,6 +44,13 @@ function database(name: string, run: (db: PrismaClient) => Promise<void>) {
   );
 }
 
+const formField = (key: string, type: string, label: string, extra = {}) => ({
+  key,
+  type,
+  label,
+  section: 'questions',
+  ...extra
+});
 const address = (id: string) => id + '@example.test';
 
 async function setup(db: PrismaClient) {
@@ -680,6 +690,138 @@ async function queue(db: PrismaClient, inventory: number) {
     const approval = await ticket(event.id, { name: 'Vetted', approvalRequired: true });
     await assert.rejects(reserve(event.id, approval), /approval/);
   });
+
+  database(
+    'public OTP confirmation uses event and ticket forms pinned when the place was held',
+    async (db) => {
+      const event = await setup(db);
+      const ticketId = await ticket(event.id);
+      const otherTicket = await ticket(event.id, { name: 'Other pass' });
+      await limits(event.id, { publicCheckout: true });
+      const command = (op: string, id: string | null, body: object) =>
+        updateForm('owner', event.id, op, id, { ...body, requestId: randomUUID() }) as Promise<{
+          id: string;
+          revision: number;
+        }>;
+      const publish = async (title: string, fields: object[], binding?: string) => {
+        const form = await command('create', null, { title });
+        const draft = await command('draft', form.id, {
+          revision: form.revision,
+          definition: { title, sections: [{ key: 'questions', title }], fields }
+        });
+        return command('publish', form.id, {
+          revision: draft.revision,
+          ...(binding ? { ticketTypeId: binding } : {})
+        });
+      };
+      const eventForm = await publish('Event questions', [
+        formField('attending', 'checkbox', 'Attending', { required: true, filterable: true }),
+        formField('private-code', 'hidden', 'Internal code', { hiddenValue: 'set-by-server' }),
+        formField('optional', 'shortText', 'Conditional text', {
+          when: { field: 'attending', op: 'eq', value: false }
+        })
+      ]);
+      const ticketForm = await publish(
+        'Ticket questions',
+        [
+          formField('number', 'number', 'Group size', { required: true, filterable: true }),
+          formField('arrival', 'date', 'Arrival', { filterable: true })
+        ],
+        ticketId
+      );
+      const unrelated = await publish(
+        'Other ticket questions',
+        [formField('department', 'shortText', 'Department')],
+        otherTicket
+      );
+      const requestId = randomUUID();
+      await checkout(event.slug, 'hold', { requestId, ticketId });
+      await publish('New event questions', [
+        formField('new', 'shortText', 'New question', { required: true })
+      ]);
+      const pinned = (await checkout(event.slug, 'forms', { requestId })) as {
+        items: PinnedForm[];
+      };
+      assert.deepEqual(
+        pinned.items.map(({ versionId }) => versionId),
+        [eventForm.id, ticketForm.id]
+      );
+      assert.equal(
+        pinned.items[0]!.definition.fields.some(({ type }) => type === 'hidden'),
+        false
+      );
+      const person = { requestId, firstName: 'Guest', email: address('form-guest') };
+      await assert.rejects(checkout(event.slug, 'confirm', person), /Attending is required/);
+      await assert.rejects(
+        checkout(event.slug, 'confirm', {
+          ...person,
+          answers: [{ versionId: unrelated.id, values: { department: 'Other' } }]
+        }),
+        /does not belong/
+      );
+      const submitted = {
+        ...person,
+        answers: [
+          {
+            versionId: eventForm.id,
+            values: { attending: true, 'private-code': 'tampered', optional: 'discard' }
+          },
+          { versionId: ticketForm.id, values: { number: 2, arrival: '2027-03-01' } }
+        ]
+      };
+      const code = await emailedCode(event.slug, submitted);
+      await checkout(event.slug, 'confirm', { ...submitted, code });
+      const eventAnswer = await db.formSubmission.findFirstOrThrow({
+        where: { versionId: eventForm.id }
+      });
+      assert.deepEqual(
+        { ...(eventAnswer.answers as object) },
+        { attending: true, 'private-code': 'set-by-server' }
+      );
+      assert.deepEqual((await db.attendeeRegistration.findFirstOrThrow()).answers, [
+        { question: 'Attending', answer: 'Yes' },
+        { question: 'Group size', answer: '2' },
+        { question: 'Arrival', answer: '2027-03-01' }
+      ]);
+      assert.equal(await db.answerIndex.count(), 3);
+      const matches = async (field: string, value: string, op?: string) => {
+        const query = { versionId: ticketForm.id, field, value, ...(op ? { op } : {}) };
+        return (await filterAnswers('owner', event.id, query)).items.length;
+      };
+      assert.equal(await matches('number', '2'), 1);
+      assert.equal(await matches('number', '1', 'gt'), 1);
+      assert.equal(await matches('number', '2', 'lt'), 0);
+      assert.equal(await matches('arrival', '2027-03-01'), 1);
+      assert.equal(await matches('arrival', '2027-03-02', 'lt'), 1);
+
+      // A voided ticket leaves the registration, so the same person can answer the form again.
+      const first = await db.ticketIssuance.findFirstOrThrow();
+      await updateTickets('owner', event.id, 'void', { id: first.id });
+      const again = { ...person, requestId: randomUUID() };
+      await checkout(event.slug, 'hold', { requestId: again.requestId, ticketId });
+      const held = (await checkout(event.slug, 'forms', { requestId: again.requestId })) as {
+        items: PinnedForm[];
+      };
+      const resubmitted = {
+        ...again,
+        answers: [
+          { versionId: held.items[0]!.versionId, values: { new: 'Yes please' } },
+          { versionId: ticketForm.id, values: { number: 3 } }
+        ]
+      };
+      // Each address gets a few codes a minute, and this one has used them.
+      await db.rateLimit.deleteMany();
+      const second = await emailedCode(event.slug, resubmitted);
+      await checkout(event.slug, 'confirm', { ...resubmitted, code: second });
+      assert.deepEqual((await db.attendeeRegistration.findFirstOrThrow()).answers, [
+        { question: 'Attending', answer: 'Yes' },
+        { question: 'New question', answer: 'Yes please' },
+        { question: 'Group size', answer: '3' }
+      ]);
+      assert.equal(await matches('number', '2'), 0);
+      assert.equal(await matches('number', '3'), 1);
+    }
+  );
 
   database('a visitor registers, gets the code by email and nothing else', async (db) => {
     const event = await setup(db);

@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState, useTransition } from 'react';
+import Link from 'next/link';
+import { eventPath } from '@/features/workspace/model';
 import { useRouter } from 'next/navigation';
 import { PageShell } from '@/components/layout/page-shell';
 import { Button } from '@/components/ui/button';
@@ -165,6 +167,14 @@ export default function Organizer({
             <Button variant='outline' onClick={() => setSheet({ kind: 'issue' })}>
               Issue ticket
             </Button>
+          )}
+          {canConfigure && (
+            <Link
+              className='text-primary inline-flex min-h-11 items-center px-2 text-sm underline'
+              href={eventPath(event.id, 'tickets') + '/forms'}
+            >
+              Registration forms
+            </Link>
           )}
           {canConfigure && <Button onClick={() => setSheet({ kind: 'edit' })}>New ticket</Button>}
         </div>

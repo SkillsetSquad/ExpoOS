@@ -186,7 +186,7 @@ export function publicUnlock(slug: string, body: { token: string } | { code: str
 
 export function publicCheckout<T>(
   slug: string,
-  operation: 'hold' | 'confirm' | 'release',
+  operation: 'hold' | 'confirm' | 'release' | 'forms',
   body: object
 ) {
   return apiClient<T>('/public/events/' + slug + '/checkout/' + operation, {

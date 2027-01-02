@@ -68,6 +68,9 @@ export function eventAreasFor(role: WorkspaceRole, grants: EventPermission[]): E
 
 export const auditLabels = {
   'ticket.changed': 'Tickets changed',
+  'form.changed': 'Registration form changed',
+  'form.submitted': 'Registration form submitted',
+  'form.answers-viewed': 'Registration answers filtered',
   'attendee.changed': 'Attendee changed',
   'attendee.registration': 'Registration changed',
   'attendee.merge': 'Attendees merged',

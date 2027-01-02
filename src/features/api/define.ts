@@ -101,6 +101,8 @@ export const after = str('after', 'The nextCursor of the previous page.');
 /** IDs used in documentation examples. */
 export const sample = {
   event: 'cm5evt0000000000000000001',
+  form: 'cm5frm0000000000000000001',
+  formVersion: 'cm5fmv0000000000000000001',
   company: 'cm5cmp0000000000000000001',
   contact: 'cm5con0000000000000000001',
   package: 'cm5pkg0000000000000000001',
