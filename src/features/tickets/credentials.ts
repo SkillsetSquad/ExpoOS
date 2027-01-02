@@ -28,6 +28,12 @@ function digest(scope: string, secret: string) {
     .digest('hex');
 }
 
+/** The code emailed to a visitor to show the address is theirs. Worked out again, never stored. */
+export const emailCode = (holdId: string, emailKey: string) =>
+  String(
+    parseInt(digest('checkout-code', holdId + '/' + emailKey).slice(0, 12), 16) % 1e8
+  ).padStart(8, '0');
+
 function credentialValue(value: string) {
   const fragment = value.match(/#token=([a-zA-Z0-9._-]+)$/)?.[1];
   return fragment ?? value;

@@ -1,11 +1,10 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useEffect, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { PageShell } from '@/components/layout/page-shell';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
-import { Input } from '@/components/ui/input';
 import {
   Table,
   TableBody,
@@ -14,9 +13,8 @@ import {
   TableHeader,
   TableRow
 } from '@/components/ui/table';
-import { panelClass } from '@/features/workspace/components/form-styles';
-import { Field } from '@/features/workspace/components/forms';
 import { ticketRequest, visibilityLabels, type TicketDashboard, type TicketRow } from './api';
+import { CapacityPanel } from './ui-capacity';
 import { CategoryPanel } from './ui-categories';
 import { CredentialsSheet } from './ui-credentials';
 import { TicketEditor } from './ui-editor';
@@ -30,16 +28,6 @@ type Sheet =
   | { kind: 'issue'; ticketId?: string; attendeeId?: string }
   | { kind: 'credentials'; ticketId: string }
   | null;
-
-function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
-  return (
-    <div className='min-w-0'>
-      <p className='text-muted-foreground text-xs font-semibold'>{label}</p>
-      <p className='text-xl font-bold tabular-nums'>{value}</p>
-      {hint && <p className='text-muted-foreground text-xs'>{hint}</p>}
-    </div>
-  );
-}
 
 const link = 'text-primary min-h-11 px-2 text-sm underline disabled:opacity-50';
 
@@ -55,10 +43,6 @@ export default function Organizer({
     initialAttendeeId && canIssue ? { kind: 'issue', attendeeId: initialAttendeeId } : null
   );
   const [archiving, setArchiving] = useState<TicketRow | null>(null);
-  // Only what has been typed and not saved; otherwise the field follows the server.
-  const [draft, setDraft] = useState<string | null>(null);
-  const savedCapacity = event.capacity === null ? '' : String(event.capacity);
-  const capacity = draft ?? savedCapacity;
   const [sending, setSending] = useState(false);
   // Stays busy until the refreshed data arrives, so an action cannot resend an old revision.
   const [refreshing, startRefresh] = useTransition();
@@ -66,6 +50,16 @@ export default function Organizer({
   const [error, setError] = useState('');
   const [listRevision, setListRevision] = useState(0);
   const router = useRouter();
+
+  // Reservations come and go on their own while the public can register.
+  const live = data.capacity.publicCheckout || data.capacity.held > 0;
+  useEffect(() => {
+    if (!live) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') router.refresh();
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [live, router]);
 
   function reload(done?: () => void) {
     setListRevision((n) => n + 1);
@@ -81,11 +75,7 @@ export default function Organizer({
     setError('');
     try {
       await ticketRequest(event.id, operation, body);
-      reload(
-        operation === 'capacity'
-          ? () => setDraft((typed) => (typed === capacity ? null : typed))
-          : undefined
-      );
+      reload();
     } catch (err) {
       setError(message(err, 'Could not complete the action.'));
       // Someone else may have changed it, so show what is saved now.
@@ -108,8 +98,6 @@ export default function Organizer({
   const inventory = active.reduce((sum, t) => sum + t.inventory, 0);
   const editing =
     sheet?.kind === 'credentials' ? tickets.find((t) => t.id === sheet.ticketId) : undefined;
-  const capacityChanged = capacity !== savedCapacity;
-  const capacityValid = capacity === '' || /^\d+$/.test(capacity);
 
   function actions(ticket: TicketRow) {
     if (ticket.archived) return null;
@@ -192,62 +180,7 @@ export default function Organizer({
           View public catalogue
         </a>
       )}
-      <section className={panelClass} aria-labelledby='capacity-heading'>
-        <h2 id='capacity-heading' className='text-base font-semibold'>
-          Capacity
-        </h2>
-        <div className='grid grid-cols-2 gap-4 md:grid-cols-4'>
-          <Stat label='Registered' value={String(event.registered)} />
-          <Stat
-            label='Attendance goal'
-            value={event.expectedAttendance === null ? 'Not set' : String(event.expectedAttendance)}
-            hint='A target, not a limit.'
-          />
-          <Stat
-            label='Configured inventory'
-            value={String(inventory)}
-            hint='All non-archived types, including draft, paused and sold out.'
-          />
-          <Stat
-            label='Event capacity'
-            value={event.capacity === null ? 'No limit' : String(event.capacity)}
-            hint='The venue limit.'
-          />
-        </div>
-        {canConfigure && (
-          <form
-            className='flex flex-wrap items-end gap-2'
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (capacityValid)
-                void act('capacity', { capacity: capacity === '' ? null : Number(capacity) });
-            }}
-          >
-            <div className='w-full max-w-xs'>
-              <Field label='Event capacity' hint='Leave empty for no limit.'>
-                <Input
-                  inputMode='numeric'
-                  value={capacity}
-                  aria-invalid={!capacityValid}
-                  onChange={(e) => setDraft(e.target.value.trim())}
-                />
-              </Field>
-            </div>
-            <Button
-              type='submit'
-              variant='outline'
-              disabled={busy || !capacityChanged || !capacityValid}
-            >
-              Save capacity
-            </Button>
-          </form>
-        )}
-        {event.capacity !== null && inventory > event.capacity && (
-          <p role='status' className='text-warning text-sm'>
-            Configured inventory ({inventory}) exceeds the event capacity ({event.capacity}).
-          </p>
-        )}
-      </section>
+      <CapacityPanel data={data} inventory={inventory} onChanged={() => reload()} />
 
       <ErrorText>{error}</ErrorText>
 
@@ -292,6 +225,11 @@ export default function Organizer({
                       <TableCell className='tabular-nums'>{priceText(ticket)}</TableCell>
                       <TableCell className='tabular-nums'>
                         {ticket.issued} / {ticket.inventory}
+                        {ticket.held > 0 && (
+                          <span className='text-muted-foreground block text-xs'>
+                            {ticket.held} reserved
+                          </span>
+                        )}
                       </TableCell>
                       <TableCell>{visibilityLabels[ticket.visibility]}</TableCell>
                       <TableCell>
@@ -336,6 +274,7 @@ export default function Organizer({
                     <dt>Issued</dt>
                     <dd className='text-foreground tabular-nums'>
                       {ticket.issued} / {ticket.inventory}
+                      {ticket.held > 0 && ` · ${ticket.held} reserved`}
                     </dd>
                     <dt>Visibility</dt>
                     <dd className='text-foreground'>{visibilityLabels[ticket.visibility]}</dd>
@@ -372,6 +311,7 @@ export default function Organizer({
           timezone={event.timezone}
           currency={event.currency}
           categories={categories}
+          allocations={data.capacity.allocations}
           ticket={sheet.ticket}
           onClose={() => setSheet(null)}
           onRefresh={() => reload()}

@@ -5,8 +5,9 @@ import { PageShell } from '@/components/layout/page-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Field } from '@/features/workspace/components/forms';
-import { publicUnlock, type PublicTicket } from './api';
+import { publicTickets, publicUnlock, type PublicTicket } from './api';
 import { formatStamp, priceText } from './format';
+import { RegisterSheet } from './ui-register';
 import { ErrorText, StatusTag, message } from './ui-shared';
 
 function Detail({ title, text }: { title: string; text: string }) {
@@ -19,7 +20,15 @@ function Detail({ title, text }: { title: string; text: string }) {
   );
 }
 
-function TicketCard({ ticket, timezone }: { ticket: PublicTicket; timezone: string }) {
+function TicketCard({
+  ticket,
+  timezone,
+  onRegister
+}: {
+  ticket: PublicTicket;
+  timezone: string;
+  onRegister: () => void;
+}) {
   const valid =
     ticket.validFrom || ticket.validThrough
       ? [
@@ -60,6 +69,7 @@ function TicketCard({ ticket, timezone }: { ticket: PublicTicket; timezone: stri
       <Detail title='Benefits' text={ticket.benefits} />
       <Detail title='Terms' text={ticket.terms} />
       <Detail title='Cancellation policy' text={ticket.cancellationPolicy} />
+      {ticket.checkout && <Button onClick={onRegister}>Register</Button>}
     </li>
   );
 }
@@ -82,6 +92,27 @@ export default function PublicCatalogue({
   const [notice, setNotice] = useState('');
   const [retryToken, setRetryToken] = useState('');
   const requestVersion = useRef(0);
+  const [listed, setListed] = useState(items);
+  const [registering, setRegistering] = useState<PublicTicket | null>(null);
+  /** What unlocked each private ticket, which registering for it needs again. */
+  const [tokens, setTokens] = useState<Record<string, string>>({});
+
+  async function refresh() {
+    try {
+      setListed((await publicTickets(slug)).items);
+    } catch {
+      // The next refresh tries again, and registering checks availability anyway.
+    }
+  }
+
+  // Availability changes as other people register.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh();
+    }, 15_000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug]);
 
   async function unlock(body: { token: string } | { code: string }) {
     const version = ++requestVersion.current;
@@ -95,6 +126,11 @@ export default function PublicCatalogue({
         const incoming = new Map(result.items.map((t) => [t.id, t]));
         return [...current.filter((t) => !incoming.has(t.id)), ...result.items];
       });
+      const value = 'token' in body ? body.token : body.code;
+      setTokens((current) => ({
+        ...current,
+        ...Object.fromEntries(result.items.map((t) => [t.id, value]))
+      }));
       if ('token' in body) setRetryToken((current) => (current === body.token ? '' : current));
       setNotice(
         result.items.length
@@ -133,10 +169,10 @@ export default function PublicCatalogue({
   const all = useMemo(() => {
     const fresh = new Map(unlocked.map((t) => [t.id, t]));
     return [
-      ...items.map((t) => fresh.get(t.id) ?? t),
-      ...unlocked.filter((t) => !items.some((item) => item.id === t.id))
+      ...listed.map((t) => fresh.get(t.id) ?? t),
+      ...unlocked.filter((t) => !listed.some((item) => item.id === t.id))
     ];
-  }, [items, unlocked]);
+  }, [listed, unlocked]);
 
   const groups = useMemo(() => {
     const map = new Map<string, PublicTicket[]>();
@@ -159,7 +195,12 @@ export default function PublicCatalogue({
           {category && <h2 className='text-base font-semibold'>{category}</h2>}
           <ul className='grid gap-3 md:grid-cols-2'>
             {tickets.map((ticket) => (
-              <TicketCard key={ticket.id} ticket={ticket} timezone={timezone} />
+              <TicketCard
+                key={ticket.id}
+                ticket={ticket}
+                timezone={timezone}
+                onRegister={() => setRegistering(ticket)}
+              />
             ))}
           </ul>
         </section>
@@ -195,6 +236,17 @@ export default function PublicCatalogue({
           </Button>
         )}
       </form>
+      {registering && (
+        <RegisterSheet
+          slug={slug}
+          ticket={registering}
+          token={tokens[registering.id]}
+          onClose={() => {
+            setRegistering(null);
+            void refresh();
+          }}
+        />
+      )}
     </PageShell>
   );
 }

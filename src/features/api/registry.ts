@@ -8,6 +8,7 @@ import { eventCompanyGroup } from './operations/event-companies';
 import { eventGroup } from './operations/events';
 import { publicGroup } from './operations/public-website';
 import { registrationGroup } from './operations/registrations';
+import { reservationGroup } from './operations/reservations';
 import { salesGroup } from './operations/sales';
 import { agreementGroup, packageGroup } from './operations/sponsorship';
 import { teamGroup } from './operations/team';
@@ -20,6 +21,7 @@ export const keyedGroups: Group[] = [
   eventGroup,
   ticketTypeGroup,
   ticketGroup,
+  reservationGroup,
   registrationGroup,
   attendeeGroup,
   companyGroup,

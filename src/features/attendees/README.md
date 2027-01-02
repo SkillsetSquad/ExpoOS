@@ -7,7 +7,7 @@ Open **Settings → Attendees** as an owner or admin. Add a profile with a first
 - From the profile, choose **Register**. From an event, choose **Event attendees → Add from Directory** to select one existing profile. Confirm the event, source and answers. **History** shows the details recorded at registration.
 - Owners and admins manage the directory, photos, internal notes, merges and file transfers. The **Attendee management** grant lets staff register new people and view and cancel registrations for that event. Refer an existing email to an administrator. Check-in staff can search names and see registration status. Sales access alone grants no attendee access.
 - The database allows one active registration per event and profile. Cancellation retains the original answers and permits a new registration. Edits and merges leave registration snapshots unchanged.
-- An email match uses trimmed, lowercased text and preserves dots and plus tags. Staff cannot set verification. Public registration is outside this step and must establish control of the email before reusing a profile. Changing the email clears verification and marketing consent.
+- An email match uses trimmed, lowercased text and preserves dots and plus tags. Staff cannot set verification. Public registration for free tickets confirms control of the email with a code before it reuses a profile, and never changes that profile. Changing the email clears verification and marketing consent.
 
 ## Duplicate profiles
 
@@ -19,4 +19,4 @@ Download the sample from **Import**. CSV and the first XLSX sheet accept up to 5
 
 Exports include all profiles matching the directory filters, across pages. They omit internal notes, photos, verification, consent and event records. CSV escapes spreadsheet formula prefixes. XLSX preserves text values.
 
-Open the event’s **Tickets** workspace to configure ticket types and issue one active ticket per attendee. Cancelling a registration voids its active ticket. Self-service checkout, payments and communications are reserved for later phases.
+Open the event’s **Tickets** workspace to configure ticket types and issue one active ticket per attendee. Cancelling a registration voids its active ticket, unless the event keeps cancelled places until staff releases them. Visitors can register themselves for free tickets when the event turns on public registration. Payments and attendee communications are reserved for later phases.

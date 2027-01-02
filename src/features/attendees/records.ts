@@ -31,6 +31,7 @@ import {
   snapshot
 } from './common';
 import { register } from './registrations';
+import { announceStock } from '@/features/tickets/alerts';
 import type { Directory, Fields, Profile, Registration } from './api';
 import { requireCompany } from '@/features/companies/access';
 import { escapePattern } from '@/features/companies/normalize';
@@ -222,7 +223,7 @@ export async function saveAttendee(userId: string, body: unknown) {
   const { id, revision, eventId, allowSimilar, removePhoto, ...data } = input(save, details);
   if (id && eventId) invalid('Register for another event from the profile.');
   const photo = form?.get('photo') ? await convertEventImage(form.get('photo'), 'logo') : null;
-  return workspaceTransaction(async (tx) => {
+  const result = await workspaceTransaction(async (tx) => {
     const { user } = await requireManager(tx, userId);
     const prior = id ? await current(tx, id, revision ?? -1) : null;
     if (data.companyId) {
@@ -285,6 +286,8 @@ export async function saveAttendee(userId: string, body: unknown) {
     if (eventId) await register(tx, user, eventId, row, data.source, []);
     return { id: attendeeId };
   });
+  if (eventId) await announceStock(eventId);
+  return result;
 }
 export function addNote(userId: string, body: unknown) {
   const { id, text } = input(

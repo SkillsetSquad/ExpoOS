@@ -7,7 +7,8 @@ import { currencies, input, recordId } from '@/features/workspace/validation';
 import { eventLocal, thousandths } from '@/features/sales/values';
 import { requireTicketPermission, ticketAudit, type TicketContext } from './access';
 import { statusLabels, type TicketForm } from './api';
-import { issuedCount, registrationCount } from './capacity';
+import { heldCount, issuedCount, keepWithinLimits, lockCapacity } from './capacity';
+import { releaseKeptPlaces, removeAllocation, saveAllocation, saveCapacity } from './settings';
 
 export const requestKey = z.string().regex(/^(?:[a-f0-9]{32}|[a-f0-9-]{36})$/i);
 const revision = z.number().int().nonnegative();
@@ -28,6 +29,7 @@ const form = z.object({
   requestId: requestKey.optional(),
   timezone: z.string().optional(),
   categoryId: recordId.nullable(),
+  allocationId: recordId.nullable(),
   name: label,
   description: paragraph,
   colour: z.string().regex(/^#[\da-fA-F]{6}$/, 'Choose a ticket colour.'),
@@ -61,6 +63,7 @@ export function ticketForm(type: TicketType, timezone: string): TicketForm {
   const local = (value: Date | null) => (value ? eventLocal(value.toISOString(), timezone) : '');
   return {
     categoryId: type.categoryId,
+    allocationId: type.allocationId,
     name: type.name,
     description: type.description,
     colour: type.colour,
@@ -133,7 +136,9 @@ async function saveTicket(ctx: TicketContext, body: unknown) {
       if (
         !created.createPayload ||
         Object.entries(createPayload).some(
-          ([key, value]) => (created.createPayload as Record<string, unknown>)[key] !== value
+          // A field added since the ticket was created is absent, which means null.
+          ([key, value]) =>
+            ((created.createPayload as Record<string, unknown>)[key] ?? null) !== value
         )
       )
         conflict(
@@ -166,8 +171,20 @@ async function saveTicket(ctx: TicketContext, body: unknown) {
     (!fields.taxLabel || !fields.taxRate || Number(fields.taxRate) > 100)
   )
     invalid('Enter a tax name and a rate from 0 to 100.');
-  if (prior && fields.inventory < (await issuedCount(tx, prior.id)))
-    conflict('Inventory cannot be lower than tickets already issued.');
+  if (
+    prior &&
+    fields.inventory <
+      (await issuedCount(tx, prior.id)) + (await heldCount(tx, prior.id, new Date()))
+  )
+    conflict('Inventory cannot be lower than tickets already issued or reserved.');
+  if (
+    fields.allocationId &&
+    !(await tx.capacityAllocation.findFirst({
+      where: { id: fields.allocationId, eventId: event.id },
+      select: { id: true }
+    }))
+  )
+    invalid('Choose an allocation of this event.');
   if (
     fields.categoryId &&
     !(await tx.ticketCategory.findFirst({
@@ -200,10 +217,12 @@ async function saveTicket(ctx: TicketContext, body: unknown) {
     });
   }
   const saved = prior
-    ? await tx.ticketType.update({
-        where: { id: prior.id },
-        data: { ...data, revision: { increment: 1 } }
-      })
+    ? await keepWithinLimits(tx, event.id, () =>
+        tx.ticketType.update({
+          where: { id: prior.id },
+          data: { ...data, revision: { increment: 1 } }
+        })
+      )
     : await tx.ticketType.create({
         data: { ...data, eventId: event.id, requestId: requestId!, createPayload }
       });
@@ -224,12 +243,17 @@ async function updateState(ctx: TicketContext, body: unknown) {
   );
   const type = await findTicket(ctx, data.id);
   if (type.revision !== data.revision || type.control === 'ARCHIVED') conflict();
+  await lockCapacity(tx, ctx.event.id);
   await tx.ticketType.update({
     where: { id: type.id },
     data: { control: data.control, revision: { increment: 1 } }
   });
   if (data.control === 'ARCHIVED') {
     const now = new Date();
+    await tx.ticketHold.updateMany({
+      where: { ticketId: type.id, confirmedAt: null, releasedAt: null },
+      data: { releasedAt: now }
+    });
     await tx.ticketCredential.updateMany({
       where: { ticketId: type.id, revokedAt: null },
       data: { revokedAt: now }
@@ -253,21 +277,10 @@ export async function catalogueOperation(ctx: TicketContext, operation: string, 
   const { tx, event } = ctx;
   if (operation === 'save') return saveTicket(ctx, body);
   if (operation === 'state') return updateState(ctx, body);
-  if (operation === 'capacity') {
-    const { capacity } = input(z.object({ capacity: integer.nullable() }), body);
-    if (capacity !== null && capacity < (await registrationCount(tx, event.id)))
-      conflict('Capacity cannot be lower than active registrations.');
-    await tx.event.update({ where: { id: event.id }, data: { ticketCapacity: capacity } });
-    await ticketAudit(
-      ctx,
-      capacity === null
-        ? 'Removed event ticket capacity'
-        : 'Set event ticket capacity to ' + capacity,
-      event.id,
-      event.name
-    );
-    return { id: event.id };
-  }
+  if (operation === 'capacity') return saveCapacity(ctx, body);
+  if (operation === 'allocation') return saveAllocation(ctx, body);
+  if (operation === 'remove-allocation') return removeAllocation(ctx, body);
+  if (operation === 'release-kept') return releaseKeptPlaces(ctx);
   const scope = { eventId: event.id };
   if (operation === 'category') {
     const { id, name } = input(z.object({ id: recordId.optional(), name: label }), body);

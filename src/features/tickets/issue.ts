@@ -1,7 +1,7 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { Attendee, TicketIssuance, TicketType } from '@prisma/expoos-client';
+import type { Attendee, Event, TicketIssuance, TicketType } from '@prisma/expoos-client';
 import {
   active,
   conflict,
@@ -9,8 +9,10 @@ import {
   entry,
   fields,
   invalid,
-  missing
+  missing,
+  type Actor
 } from '@/features/attendees/common';
+import type { Transaction } from '@/features/workspace/data';
 import { register } from '@/features/attendees/registrations';
 import { input, recordId } from '@/features/workspace/validation';
 import {
@@ -21,8 +23,7 @@ import {
   type TicketContext
 } from './access';
 import { OperationError } from '@/server/entrypoint-policy';
-import { availability } from './availability';
-import { issuedCount, registrationCount } from './capacity';
+import { claimTicket, lockCapacity } from './capacity';
 import { findTicket, requestKey, ticketForm } from './catalogue';
 import { verifyCredential } from './credentials';
 
@@ -76,28 +77,66 @@ async function checkIssuance(
     where: { eventId: event.id, attendeeId: attendee.id, cancelledAt: null },
     select: { id: true }
   });
-  const counts = {
-    issued: await issuedCount(tx, ticket.id),
-    registered: registration ? 0 : await registrationCount(tx, event.id)
-  };
-  const state = availability(
-    registration ? { ...event, ticketCapacity: null } : event,
-    ticket,
-    counts.registered,
-    counts.issued,
-    now
-  );
+  const { state } = await claimTicket(tx, event.id, ticket, {
+    now,
+    registrationId: registration?.id
+  });
   return { registration, state };
 }
 
-function storedTicket(ctx: TicketContext, type: TicketType, complimentary: boolean) {
+function storedTicket(event: Pick<Event, 'timezone'>, type: TicketType, complimentary: boolean) {
   return {
     state: 'ISSUED' as const,
-    snapshot: ticketForm(type, ctx.event.timezone),
+    snapshot: ticketForm(type, event.timezone),
     complimentary: type.pricing === 'PAID' && complimentary,
     code: randomUUID().replaceAll('-', '').toUpperCase(),
     decidedAt: new Date()
   };
+}
+
+/** Writes a ticket or an approval request, registering the holder of a ticket if needed. */
+export async function createIssuance(
+  tx: Transaction,
+  actor: Actor,
+  event: Pick<Event, 'id' | 'timezone'>,
+  ticket: TicketType,
+  attendee: Attendee,
+  {
+    pending = false,
+    registration,
+    saved,
+    source = 'Ticket',
+    complimentary,
+    ...data
+  }: {
+    requestId: string;
+    complimentary: boolean;
+    pending?: boolean;
+    registration?: { id: string } | null;
+    /** What to keep on a new registration, when it is less than the whole profile. */
+    saved?: Parameters<typeof register>[6];
+    source?: string;
+    credentialId?: string;
+    paymentReference?: string;
+  }
+) {
+  const registrationId =
+    registration?.id ??
+    (pending
+      ? undefined
+      : (await register(tx, actor, event.id, attendee, source, [], saved, ticket)).id);
+  return tx.ticketIssuance.create({
+    data: {
+      ...data,
+      eventId: event.id,
+      ticketId: ticket.id,
+      attendeeId: attendee.id,
+      registrationId,
+      ...(pending
+        ? { state: 'PENDING', complimentary }
+        : storedTicket(event, ticket, complimentary))
+    }
+  });
 }
 
 function checkComplimentary(type: TicketType, complimentary: boolean) {
@@ -156,21 +195,12 @@ export async function issueTicket(ctx: TicketContext, body: unknown) {
   if (state.status !== 'AVAILABLE') conflict(state.reason + '.');
 
   const pending = ticket.approvalRequired;
-  const registrationId =
-    registration?.id ??
-    (pending ? undefined : (await register(tx, actor, event.id, attendee, 'Ticket', [])).id);
-  const stored = await tx.ticketIssuance.create({
-    data: {
-      eventId: event.id,
-      ticketId: ticket.id,
-      attendeeId: attendee.id,
-      requestId: data.requestId,
-      credentialId,
-      registrationId,
-      ...(pending
-        ? { state: 'PENDING', complimentary: data.complimentary }
-        : storedTicket(ctx, ticket, data.complimentary))
-    }
+  const stored = await createIssuance(tx, actor, event, ticket, attendee, {
+    requestId: data.requestId,
+    complimentary: data.complimentary,
+    pending,
+    registration,
+    credentialId
   });
   await ticketAudit(
     ctx,
@@ -248,10 +278,11 @@ export async function decideTicket(ctx: TicketContext, body: unknown) {
       'This person is not registered for the event. Approve in the dashboard or with an all-events key.'
     );
   const registrationId =
-    registration?.id ?? (await register(tx, actor, event.id, row.attendee, 'Ticket', [])).id;
+    registration?.id ??
+    (await register(tx, actor, event.id, row.attendee, 'Ticket', [], undefined, row.ticket)).id;
   const saved = await tx.ticketIssuance.update({
     where: { id: row.id },
-    data: { ...storedTicket(ctx, row.ticket, complimentary), registrationId }
+    data: { ...storedTicket(event, row.ticket, complimentary), registrationId }
   });
   await ticketAudit(ctx, 'Approved and issued ticket', saved.id, row.ticket.name);
   return { id: saved.id, status: 'issued', code: saved.code };
@@ -261,6 +292,7 @@ export async function voidTicket(ctx: TicketContext, body: unknown) {
   requireTicketPermission(ctx.canIssue);
   const { id } = input(z.object({ id: recordId }), body);
   const { tx, event } = ctx;
+  await lockCapacity(tx, event.id);
   const row = await tx.ticketIssuance.findFirst({ where: { id, eventId: event.id } });
   if (!row) return missing();
   if (row.state !== 'ISSUED') conflict('Only an issued ticket can be voided.');

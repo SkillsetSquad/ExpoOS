@@ -2,19 +2,18 @@ import type { Event, TicketType } from '@prisma/expoos-client';
 import { eventLocal } from '@/features/sales/values';
 import type { TicketStatus } from './api';
 
-export type SalesEvent = Pick<
-  Event,
-  'status' | 'timezone' | 'endDate' | 'startDate' | 'ticketCapacity'
->;
+export type SalesEvent = Pick<Event, 'status' | 'timezone' | 'endDate' | 'startDate'>;
 export type SalesType = Pick<TicketType, 'control' | 'salesStart' | 'salesEnd' | 'inventory'>;
 
 export function availability(
   event: SalesEvent,
   type: SalesType,
-  registered: number,
-  issued: number,
+  /** Tickets issued or held. */
+  taken: number,
+  /** The event, day or allocation limit that leaves no room, from `placeChecker`. */
+  full: string | null,
   now: Date
-): { status: TicketStatus; reason: string } {
+): { status: TicketStatus; reason: string; capacityFull?: true } {
   if (type.control === 'ARCHIVED') return { status: 'ARCHIVED', reason: 'Ticket type archived' };
   if (type.control === 'DRAFT') return { status: 'DRAFT', reason: 'Ticket type is a draft' };
   const lastDay = event.endDate ?? event.startDate;
@@ -30,8 +29,7 @@ export function availability(
   if (type.control === 'PAUSED') return { status: 'PAUSED', reason: 'Sales manually paused' };
   if (type.salesStart && now < type.salesStart)
     return { status: 'SCHEDULED', reason: 'Sales have yet to open' };
-  if (issued >= type.inventory) return { status: 'SOLD_OUT', reason: 'Ticket inventory exhausted' };
-  if (event.ticketCapacity !== null && registered >= event.ticketCapacity)
-    return { status: 'SOLD_OUT', reason: 'Event capacity reached' };
+  if (taken >= type.inventory) return { status: 'SOLD_OUT', reason: 'Ticket inventory exhausted' };
+  if (full) return { status: 'SOLD_OUT', reason: full, capacityFull: true };
   return { status: 'AVAILABLE', reason: 'Available for issuance' };
 }

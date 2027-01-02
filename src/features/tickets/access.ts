@@ -1,5 +1,5 @@
 import 'server-only';
-import { active, missing } from '@/features/attendees/common';
+import { active, missing, type Actor } from '@/features/attendees/common';
 import { activeMembership, audit, type Transaction } from '@/features/workspace/data';
 import { managesWorkspace, organizationId } from '@/features/workspace/model';
 import { apiPrincipal } from '@/server/api-principal';
@@ -47,7 +47,7 @@ export async function registrationAttendee({ tx, event }: TicketContext, id: str
 }
 
 export function ticketAudit(
-  ctx: TicketContext,
+  ctx: Pick<TicketContext, 'tx' | 'event'> & { actor: Actor },
   change: string,
   targetId: string,
   targetLabel?: string

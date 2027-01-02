@@ -505,6 +505,15 @@ function form(fields: Record<string, string | File>) {
     });
     await call('ticket-types/list-ticket-categories', { params: shop });
     await call('ticket-types/set-ticket-capacity', { params: shop, body: { capacity: 100 } });
+    const sponsors = await call('ticket-types/create-allocation', {
+      params: shop,
+      body: { name: 'Sponsors', capacity: 10, counting: 'PER_DAY' }
+    });
+    const sponsorPath = { eventId, allocationId: sponsors.id };
+    await call('ticket-types/update-allocation', { params: sponsorPath, body: { capacity: 12 } });
+    const planned = await call('ticket-types/get-ticket-capacity', { params: shop });
+    assert.equal(planned.allocations[0].capacity, 12);
+    await call('ticket-types/delete-allocation', { params: sponsorPath });
     const draft = {
       requestId: uuid(),
       name: 'Visitor pass',
@@ -547,6 +556,24 @@ function form(fields: Record<string, string | File>) {
     const held = await call('tickets/list-tickets', { params: shop });
     assert.equal(held.items[0].attendeeName, 'Pat');
     await call('tickets/void-ticket', { params: { eventId, ticketId: ticket.id } });
+
+    const reserve = () =>
+      call('reservations/create-reservation', {
+        params: shop,
+        body: { requestId: uuid(), ticketTypeId: pass.id }
+      });
+    const dropped = await reserve();
+    await call('reservations/list-reservations', { params: shop });
+    await call('reservations/release-reservation', {
+      params: { eventId, reservationId: dropped.id }
+    });
+    const reserved = await reserve();
+    const seated = await call('reservations/confirm-reservation', {
+      params: { eventId, reservationId: reserved.id },
+      body: { firstName: 'Ria', email: 'ria@example.test' }
+    });
+    assert.equal(seated.status, 'issued');
+    await call('ticket-types/release-cancelled-places', { params: shop });
 
     const speaker = await call('ticket-types/create-ticket-type', {
       params: shop,
@@ -832,6 +859,17 @@ function form(fields: Record<string, string | File>) {
       })
     ).body;
     assert.equal(waiting.status, 'pending', JSON.stringify(waiting));
+    const allocation = (
+      await post(shopB + '/allocations', {
+        name: 'Hidden allocation',
+        capacity: 2,
+        counting: 'PER_DAY'
+      })
+    ).body;
+    const reservation = (
+      await post(shopB + '/reservations', { requestId: uuid(), ticketTypeId: open })
+    ).body;
+    assert.ok(allocation.id && reservation.id, JSON.stringify([allocation, reservation]));
 
     const { key: full } = await makeKey('owner', {
       allEvents: false,
@@ -881,7 +919,16 @@ function form(fields: Record<string, string | File>) {
       ['POST', mine + '/tickets', { requestId: uuid(), ticketTypeId: open, registrationId: seat }],
       ['POST', mine + '/tickets/' + sold.id + '/void'],
       ['POST', mine + '/ticket-requests/' + waiting.id + '/approve'],
-      ['POST', mine + '/ticket-requests/' + waiting.id + '/decline', { reason: 'x' }]
+      ['POST', mine + '/ticket-requests/' + waiting.id + '/decline', { reason: 'x' }],
+      ['PATCH', mine + '/allocations/' + allocation.id, { capacity: 1 }],
+      ['DELETE', mine + '/allocations/' + allocation.id],
+      ['POST', mine + '/reservations', { requestId: uuid(), ticketTypeId: open }],
+      [
+        'POST',
+        mine + '/reservations/' + reservation.id + '/confirm',
+        { firstName: 'x', email: 'x@example.test' }
+      ],
+      ['POST', mine + '/reservations/' + reservation.id + '/release']
     ];
     const answered: string[] = [];
     for (const [method, path, body] of probes) {
@@ -906,7 +953,9 @@ function form(fields: Record<string, string | File>) {
       '/ticket-types',
       '/ticket-categories',
       '/tickets',
-      '/ticket-requests'
+      '/ticket-requests',
+      '/ticket-capacity',
+      '/reservations'
     ]) {
       const response = await send(full, 'GET', mine + path);
       assert.equal(response.status, 200, path);

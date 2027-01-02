@@ -25,7 +25,13 @@ import {
   type Actor
 } from './common';
 import type { Registration, Roster } from './api';
-import { assertEventSeat } from '@/features/tickets/capacity';
+import { announceStock } from '@/features/tickets/alerts';
+import {
+  claimSeat,
+  lockCapacity,
+  releaseKept,
+  type Entitlement
+} from '@/features/tickets/capacity';
 import { escapePattern } from '@/features/companies/normalize';
 
 async function access(tx: Transaction, userId: string, eventId: string) {
@@ -49,18 +55,22 @@ export async function register(
   a: Attendee,
   source: string,
   answers: Registration['answers'],
-  saved = snapshot(a)
+  saved = snapshot(a),
+  /** The ticket they are registering for, which decides the days and allocation they take. */
+  ticket?: Entitlement
 ) {
   const event = await tx.event.findFirst({
     where: { id: eventId, organizationId },
-    select: { name: true, ticketCapacity: true }
+    select: { name: true }
   });
   if (!event) return missing();
   if (
     await tx.attendeeRegistration.count({ where: { eventId, attendeeId: a.id, cancelledAt: null } })
   )
     conflict('Already registered for this event.');
-  await assertEventSeat(tx, eventId, event.ticketCapacity);
+  // A place kept from their cancellation gives way to this registration.
+  await releaseKept(tx, eventId, a.id);
+  await claimSeat(tx, eventId, ticket);
   const row = await tx.attendeeRegistration.create({
     data: { eventId, attendeeId: a.id, snapshot: saved, source, answers },
     select: { id: true }
@@ -191,7 +201,7 @@ export function changeRegistration(
   operation: string,
   body: unknown
 ) {
-  return workspaceTransaction(async (tx) => {
+  const change = workspaceTransaction(async (tx) => {
     const { manager, canManage, actor, event } = await access(tx, userId, eventId);
     if (!canManage) throw new OperationError(403);
     if (operation === 'cancel') {
@@ -202,10 +212,20 @@ export function changeRegistration(
       if (!row) return missing();
       if (row.cancelledAt) conflict('This registration has already been cancelled.');
       const now = new Date();
-      await tx.attendeeRegistration.update({ where: { id }, data: { cancelledAt: now } });
+      const { cancellationPolicy } = await lockCapacity(tx, eventId);
+      const keep = cancellationPolicy === 'KEEP';
+      await tx.attendeeRegistration.update({
+        where: { id },
+        data: { cancelledAt: now, releasedAt: keep ? null : now }
+      });
       await tx.ticketIssuance.updateMany({
         where: { registrationId: id, state: 'ISSUED' },
-        data: { state: 'VOIDED', reason: 'Registration cancelled', decidedAt: now }
+        data: {
+          state: 'VOIDED',
+          reason: 'Registration cancelled',
+          decidedAt: now,
+          holdsStock: keep
+        }
       });
       await tx.ticketIssuance.updateMany({
         where: { eventId, attendeeId: row.attendeeId, state: 'PENDING' },
@@ -248,6 +268,53 @@ export function changeRegistration(
     }
     return register(tx, actor, eventId, attendee, data.source, data.answers);
   });
+  return change.then(async (result) => {
+    await announceStock(eventId);
+    return result;
+  });
+}
+
+/**
+ * The profile behind a submitted form, reusing a known email, and what to save on the
+ * registration: only what was sent.
+ */
+export async function submittedAttendee(
+  tx: Transaction,
+  actor: Actor,
+  details: { firstName: string; lastName: string; email: string },
+  source: string
+) {
+  const key = emailKey(details.email);
+  const attendee =
+    (await tx.attendee.findFirst({ where: { ...active, emailKey: key } })) ??
+    (await tx.attendee.create({
+      data: {
+        ...details,
+        organizationId,
+        emailKey: key,
+        source,
+        tags: [],
+        socials: [],
+        entries: { create: entry(actor, 'Created during registration') }
+      }
+    }));
+  const saved = {
+    ...snapshot(attendee),
+    ...details,
+    phone: '',
+    country: '',
+    state: '',
+    city: '',
+    company: '',
+    companyId: null,
+    jobTitle: '',
+    industry: '',
+    socials: [],
+    tags: [],
+    consent: false,
+    source
+  };
+  return { attendee, saved };
 }
 
 const submission = registerInput
@@ -260,41 +327,14 @@ const submission = registerInput
  */
 export function registerSubmission(userId: string, eventId: string, body: unknown) {
   const { source, answers, ...details } = input(submission, body);
-  const key = emailKey(details.email);
-  return workspaceTransaction(async (tx) => {
+  const change = workspaceTransaction(async (tx) => {
     const { canManage, actor } = await access(tx, userId, eventId);
     if (!canManage) throw new OperationError(403);
-    const create = {
-      ...details,
-      organizationId,
-      emailKey: key,
-      source,
-      tags: [],
-      socials: []
-    };
-    const attendee =
-      (await tx.attendee.findFirst({ where: { ...active, emailKey: key } })) ??
-      (await tx.attendee.create({
-        data: {
-          ...create,
-          entries: { create: entry(actor, 'Created during registration') }
-        }
-      }));
-    return register(tx, actor, eventId, attendee, source, answers, {
-      ...snapshot(attendee),
-      ...details,
-      phone: '',
-      country: '',
-      state: '',
-      city: '',
-      company: '',
-      companyId: null,
-      jobTitle: '',
-      industry: '',
-      socials: [],
-      tags: [],
-      consent: false,
-      source
-    });
+    const { attendee, saved } = await submittedAttendee(tx, actor, details, source);
+    return register(tx, actor, eventId, attendee, source, answers, saved);
+  });
+  return change.then(async (result) => {
+    await announceStock(eventId);
+    return result;
   });
 }

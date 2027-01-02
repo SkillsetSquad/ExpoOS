@@ -59,6 +59,7 @@ const operations: Operation[] = [
           taxLabel: 'VAT',
           taxRate: '5',
           status: 'AVAILABLE',
+          checkout: false,
           category: 'Visitors',
           benefits: 'Both days.',
           terms: '',

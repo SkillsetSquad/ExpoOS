@@ -206,6 +206,7 @@ async function ticketEvent(db: PrismaClient, slug = 'ticket-fair') {
 async function addTicket(eventId: string, changes: Partial<TicketForm> = {}) {
   const base: TicketForm = {
     categoryId: null,
+    allocationId: null,
     name: 'General Admission',
     description: 'Expo entry',
     colour: '#0b686e',

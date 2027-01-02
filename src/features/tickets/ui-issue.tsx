@@ -18,8 +18,8 @@ import { ticketRequest, type TicketDashboard, type TicketRow } from './api';
 import { useAttendeeSearch, type Person } from './attendee-search';
 import { Checkbox, ErrorText, message } from './ui-shared';
 
-const allowed = (t: TicketRow) =>
-  t.status === 'AVAILABLE' || (t.status === 'SOLD_OUT' && t.reason === 'Event capacity reached');
+// A full event, day or allocation may still have room for someone already registered.
+const allowed = (t: TicketRow) => t.status === 'AVAILABLE' || t.capacityFull === true;
 
 export function IssueSheet({
   eventId,
@@ -71,8 +71,7 @@ export function IssueSheet({
   const paid = ticket?.pricing === 'PAID';
   const chosen = selectedPerson?.id === attendeeId ? selectedPerson : undefined;
   const registered = mode === 'existing' && chosen?.registered === true;
-  const canIssue =
-    !!ticket && allowed(ticket) && (ticket.reason !== 'Event capacity reached' || registered);
+  const canIssue = !!ticket && allowed(ticket) && (!ticket.capacityFull || registered);
 
   useEffect(() => {
     let active = true;
@@ -115,7 +114,7 @@ export function IssueSheet({
     if (!ticketId) return 'Choose a ticket.';
     if (!ticket || !allowed(ticket))
       return 'This ticket is currently unavailable. Refresh availability and choose another ticket.';
-    if (ticket.reason === 'Event capacity reached' && !registered)
+    if (ticket.capacityFull && !registered)
       return 'Choose an attendee already registered for this event.';
     if (mode === 'existing' && !attendeeId) return 'Choose an attendee.';
     if (mode === 'new' && (!firstName.trim() || !email.trim()))
@@ -220,8 +219,8 @@ export function IssueSheet({
             {ticket && (
               <p className='text-muted-foreground text-sm'>
                 {ticket.reason}
-                {ticket.reason === 'Event capacity reached'
-                  ? ' — available only for an existing registered attendee.'
+                {ticket.capacityFull
+                  ? ' — available only for an existing registered attendee, if their place fits.'
                   : ''}
               </p>
             )}

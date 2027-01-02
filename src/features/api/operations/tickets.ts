@@ -26,6 +26,7 @@ type Body = Record<string, unknown>;
 /** The same defaults as the dashboard's new ticket form. The currency is the event's. */
 const newTicket: Omit<TicketForm, 'name' | 'inventory' | 'currency'> = {
   categoryId: null,
+  allocationId: null,
   description: '',
   colour: '#0b686e',
   pricing: 'FREE',
@@ -54,6 +55,7 @@ const newTicket: Omit<TicketForm, 'name' | 'inventory' | 'currency'> = {
 // Listed field by field, so a new column is not published by accident.
 const formFields = (row: TicketForm): TicketForm => ({
   categoryId: row.categoryId,
+  allocationId: row.allocationId,
   name: row.name,
   description: row.description,
   colour: row.colour,
@@ -89,6 +91,7 @@ const ticketType = (row: TicketRow, key: ApiKeyPrincipal) => ({
   status: row.status,
   reason: row.reason,
   issued: row.issued,
+  held: row.held,
   salesStartAt: row.salesStartAt,
   salesEndAt: row.salesEndAt,
   credentials: row.credentials.map((item) => ({
@@ -128,6 +131,7 @@ const typeExample = {
   id: sample.ticketType,
   revision: 0,
   categoryId: sample.category,
+  allocationId: sample.allocation,
   name: 'Visitor pass',
   description: 'Entry to the exhibition floor.',
   colour: '#0b686e',
@@ -156,6 +160,7 @@ const typeExample = {
   status: 'AVAILABLE',
   reason: 'Available for issuance',
   issued: 12,
+  held: 2,
   salesStartAt: sample.time,
   salesEndAt: '2027-03-12T14:00:00.000Z',
   credentials: [{ id: sample.credential, expiresAt: null, attendeeName: null }]
@@ -163,6 +168,7 @@ const typeExample = {
 
 const typeFields: Param[] = [
   str('categoryId', 'A category from List ticket categories. null for none.'),
+  str('allocationId', 'An allocation from Get capacity. null for none.'),
   str('description', 'Up to 8000 characters.'),
   str('colour', 'Six-digit hex colour, such as #0b686e.'),
   str('pricing', 'FREE or PAID. Defaults to FREE.'),
@@ -219,6 +225,192 @@ const stateOperations: Operation[] = stateActions.map(([verb, control, title, su
     return readType(userId, params.eventId, params.ticketTypeId, key);
   }
 }));
+
+const capacityExample = {
+  capacity: 5000,
+  registered: 120,
+  reserved: 3,
+  dailyCapacity: 5000,
+  holdMinutes: 10,
+  lowStockPercent: 10,
+  cancellationPolicy: 'RELEASE',
+  publicCheckout: false,
+  keptAfterCancellation: 0,
+  days: [{ day: '2027-03-12', override: null, capacity: 5000, registered: 110, reserved: 3 }],
+  allocations: [
+    {
+      id: sample.allocation,
+      name: 'Sponsors',
+      capacity: 500,
+      counting: 'PER_DAY',
+      isDefault: false,
+      registered: 40,
+      reserved: 0
+    }
+  ],
+  alerts: [{ label: 'Visitor pass tickets', level: 'LOW', left: 8 }]
+};
+const allocationExample = capacityExample.allocations[0];
+
+async function readCapacity(userId: string, eventId: string) {
+  const { event, capacity } = await ticketDashboard(userId, eventId);
+  return {
+    capacity: event.capacity,
+    registered: event.registered,
+    reserved: capacity.held,
+    dailyCapacity: capacity.dailyCapacity,
+    holdMinutes: capacity.holdMinutes,
+    lowStockPercent: capacity.lowStockPercent,
+    cancellationPolicy: capacity.cancellationPolicy,
+    publicCheckout: capacity.publicCheckout,
+    keptAfterCancellation: capacity.kept,
+    days: capacity.days.map((row) => ({
+      day: row.day,
+      override: row.override,
+      capacity: row.capacity,
+      registered: row.used,
+      reserved: row.held
+    })),
+    allocations: capacity.allocations.map((row) => ({
+      id: row.id,
+      name: row.name,
+      capacity: row.capacity,
+      counting: row.counting,
+      isDefault: row.isDefault,
+      registered: row.used,
+      reserved: row.held
+    })),
+    alerts: capacity.alerts
+  };
+}
+
+async function readAllocation(userId: string, eventId: string, id: string) {
+  const { allocations } = await readCapacity(userId, eventId);
+  const row = allocations.find((item) => item.id === id);
+  if (!row) throw new OperationError(404);
+  return row;
+}
+
+const allocationFields = (required: boolean): Param[] => [
+  str('name', 'Up to 160 characters, unique in the event.', required),
+  int('capacity', 'Places set aside.', required),
+  str('counting', 'PER_DAY: this many on each day. EVENT: this many passes in total.', required),
+  bool('isDefault', 'Whether registrations without a ticket count here. Defaults to false.')
+];
+const allocationErrors: [number, string][] = [
+  [409, 'The name is taken.'],
+  [409, 'More places are taken or set aside than a limit allows.']
+];
+
+const capacityOperations: Operation[] = [
+  {
+    id: 'get-ticket-capacity',
+    title: 'Get capacity',
+    method: 'GET',
+    path: '/events/{eventId}/ticket-capacity',
+    access: 'read',
+    summary: 'Returns the limits, how full they are now, and anything running low.',
+    notes: [
+      'For an allocation counted per day, registered is its fullest day.',
+      'registered counts people. A day or allocation also counts places kept after cancellation.'
+    ],
+    response: capacityExample,
+    run: ({ userId, params }) => readCapacity(userId, params.eventId)
+  },
+  {
+    id: 'set-ticket-capacity',
+    title: 'Set capacity limits',
+    method: 'PUT',
+    path: '/events/{eventId}/ticket-capacity',
+    access: 'write',
+    summary: 'Changes the limits and reservation settings you send and leaves the rest.',
+    body: [
+      int('capacity', 'Total registrations, or null for no limit.'),
+      int('dailyCapacity', 'Venue places on each event day, or null for no limit.'),
+      list('days', 'Days that differ, each {day, capacity}. Replaces all of them.'),
+      int('holdMinutes', 'How long a reservation lasts, 1 to 1440.'),
+      int('lowStockPercent', 'Warn when this share or less is left, 0 to 100.'),
+      str('cancellationPolicy', 'RELEASE frees a cancelled place. KEEP holds it until released.'),
+      bool('publicCheckout', 'Whether visitors can register for free tickets themselves.')
+    ],
+    example: { body: { capacity: 5000, dailyCapacity: 5000 } },
+    response: capacityExample,
+    errors: [[409, 'A limit is lower than what is already taken or set aside.']],
+    run: async ({ userId, params, body }) => {
+      await updateTickets(userId, params.eventId, 'capacity', body);
+      return readCapacity(userId, params.eventId);
+    }
+  },
+  {
+    id: 'release-cancelled-places',
+    title: 'Release cancelled places',
+    method: 'POST',
+    path: '/events/{eventId}/ticket-capacity/release',
+    access: 'write',
+    summary: 'Gives back every place and ticket kept after cancellation.',
+    response: { released: 2 },
+    run: async ({ userId, params }) => {
+      const result = (await updateTickets(userId, params.eventId, 'release-kept', {})) as {
+        id: string;
+        released: number;
+      };
+      return { released: result.released };
+    }
+  },
+  {
+    id: 'create-allocation',
+    title: 'Create an allocation',
+    method: 'POST',
+    path: '/events/{eventId}/allocations',
+    access: 'write',
+    status: 201,
+    summary: 'Sets part of the venue aside, such as for sponsors or staff.',
+    body: allocationFields(true),
+    example: { body: { name: 'Sponsors', capacity: 500, counting: 'PER_DAY' } },
+    response: allocationExample,
+    errors: allocationErrors,
+    run: async ({ userId, params, body }) => {
+      const saved = (await updateTickets(userId, params.eventId, 'allocation', {
+        ...(body as Body),
+        id: undefined
+      })) as { id: string };
+      return readAllocation(userId, params.eventId, saved.id);
+    }
+  },
+  {
+    id: 'update-allocation',
+    title: 'Update an allocation',
+    method: 'PATCH',
+    path: '/events/{eventId}/allocations/{allocationId}',
+    access: 'write',
+    summary: 'Changes the fields you send and leaves the rest.',
+    body: allocationFields(false),
+    example: { body: { capacity: 600 } },
+    response: allocationExample,
+    errors: allocationErrors,
+    run: async ({ userId, params, body }) => {
+      const row = await readAllocation(userId, params.eventId, params.allocationId);
+      await updateTickets(userId, params.eventId, 'allocation', {
+        ...row,
+        ...(body as Body),
+        id: row.id
+      });
+      return readAllocation(userId, params.eventId, row.id);
+    }
+  },
+  {
+    id: 'delete-allocation',
+    title: 'Delete an allocation',
+    method: 'DELETE',
+    path: '/events/{eventId}/allocations/{allocationId}',
+    access: 'write',
+    summary: 'Removes an allocation. Its ticket types stay, with no places set aside.',
+    response: { id: sample.allocation },
+    errors: [[409, 'Its places no longer fit without it.']],
+    run: ({ userId, params }) =>
+      updateTickets(userId, params.eventId, 'remove-allocation', { id: params.allocationId })
+  }
+];
 
 const categoryExample = { id: sample.category, name: 'Visitors', position: 0 };
 const categoryName = str('name', 'Up to 160 characters, unique in the event.', true);
@@ -336,23 +528,7 @@ export const ticketTypeGroup: Group = {
       }
     },
     ...stateOperations,
-    {
-      id: 'set-ticket-capacity',
-      title: 'Set the ticket capacity',
-      method: 'PUT',
-      path: '/events/{eventId}/ticket-capacity',
-      access: 'write',
-      summary: 'Limits how many people can be registered for the event.',
-      body: [int('capacity', 'Required. A whole number, or null for no limit.')],
-      example: { body: { capacity: 2000 } },
-      response: { capacity: 2000, registered: 120 },
-      errors: [[409, 'Capacity cannot be lower than active registrations.']],
-      run: async ({ userId, params, body }) => {
-        await updateTickets(userId, params.eventId, 'capacity', body);
-        const { event } = await ticketDashboard(userId, params.eventId);
-        return { capacity: event.capacity, registered: event.registered };
-      }
-    },
+    ...capacityOperations,
     {
       id: 'list-ticket-categories',
       title: 'List ticket categories',

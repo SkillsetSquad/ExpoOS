@@ -57,13 +57,16 @@ function isWriteConflict(error: unknown) {
 }
 
 export async function workspaceTransaction<T>(
-  operation: (tx: Transaction) => Promise<T>
+  operation: (tx: Transaction) => Promise<T>,
+  options: {
+    isolationLevel: Prisma.TransactionIsolationLevel;
+    maxWait?: number;
+    timeout?: number;
+  } = { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await getPrisma().$transaction(operation, {
-        isolationLevel: Prisma.TransactionIsolationLevel.Serializable
-      });
+      return await getPrisma().$transaction(operation, options);
     } catch (error) {
       if (!isWriteConflict(error)) throw error;
       if (attempt === maxAttempts)

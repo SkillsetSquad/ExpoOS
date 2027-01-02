@@ -28,13 +28,30 @@ ExpoOS is in early development. Here’s what works today.
 - Sponsorship packages, proposals and inventory, with separate payment and refund records
 - Sponsor deliverables with assignees, deadlines, private evidence files and approvals
 - Event ticket categories and types, staff issuance, approval queues, and public ticket discovery
+- Capacity limits for the event, each day and set-aside allocations, temporary reservations, low-stock warnings, and public registration for free tickets
 - A protected dashboard with a collapsible sidebar, command search, and light, dark, and system themes
 
 ### Working with tickets
 
-Open **Tickets** in an event to configure types, pricing, sales windows, visibility and inventory. Add a hard event capacity if registrations need a shared limit. The cap counts existing active registrations and every pass type. Staff attach one active ticket to each named attendee, and cancelling a registration releases the ticket and seat.
+Open **Tickets** in an event to configure types, pricing, sales windows, visibility and inventory. Staff attach one active ticket to each named attendee, including complimentary issuance of paid ticket types.
 
-Published and live events have a catalogue at `/events/{slug}/tickets` and a public JSON list at `GET /api/public/events/{slug}/tickets`. Share private links and access codes from **Credentials**. Ticket discovery displays availability and terms. Staff handle issuance, including complimentary issuance of paid ticket types. Attendee checkout and payments are deferred.
+Published and live events have a catalogue at `/events/{slug}/tickets` and a public JSON list at `GET /api/public/events/{slug}/tickets`. Share private links and access codes from **Credentials**.
+
+### Capacity and reservations
+
+Ticket inventory is how many of one type you will issue. Capacity is how many people the event can take. Set the limits in the **Capacity** panel under **Tickets**. An empty limit means no limit.
+
+- **Total registrations** counts everyone registered, across all days.
+- **Venue capacity per day** applies to each event day, and any day can have its own figure. A pass uses a place on every event day it is valid for. A registration without a ticket uses all of them.
+- **Allocations** set places aside, for example for sponsors, staff, speakers or reserved seats. Count each one per day or for the whole event, and pick it on the ticket types that draw from it. Other tickets cannot use those places. One allocation can also take the registrations that have no ticket.
+
+Complimentary tickets count like any other. Requests waiting for approval take no place until approved.
+
+A reservation holds one ticket for one person while they finish checking out. It lasts 10 minutes unless you change it, and the place is free again once it expires or is released. When a registration is cancelled, its place is freed right away, or kept until staff releases it if you choose that.
+
+Owners, admins and the event manager are emailed when the event, a day, an allocation or a ticket type runs low or sells out. This needs outgoing email.
+
+Turn on **Public registration for free tickets** to let visitors register from the catalogue. It is off by default and needs outgoing email. It covers open, free ticket types that need no approval and can be taken one at a time, including hidden and access-code types for visitors who hold the link or code. Visitors confirm their email address with a code before they are registered, and the ticket code is sent only by email. Online payments are not built: to sell paid tickets from your own checkout, reserve and confirm them through the integration API with your payment reference.
 
 ### Working with deals
 
@@ -59,6 +76,11 @@ Our long-term goal is to run events with **10,000+ attendees** on ExpoOS. We wan
 One question we want to design around is what happens when thousands of people arrive in the same hour. Can volunteers find a registration quickly, correct a name, and get someone through the door without holding up the line?
 
 Those event workflows and that scale are still ahead of us. We haven’t tested ExpoOS at 10,000 attendees yet.
+
+### Pending
+
+- Ticket waitlisting
+- Online ticket payments
 
 ## Run locally
 
@@ -124,7 +146,7 @@ Email verification is required for invited users by default. The owner can chang
 
 When upgrading from the ZeptoMail API, apply the database migration and save SMTP settings in the dashboard before resuming email delivery. The release replaces the `ZEPTOMAIL_*` and `AUTH_DISABLE_EMAIL_VERIFICATION` environment settings. Review the dashboard verification policy if the previous installation used the override. If you rotate `BETTER_AUTH_SECRET`, enter the SMTP password again to encrypt it with the new key.
 
-For production, set `BETTER_AUTH_URL` to the exact HTTPS origin of your deployment. Sign-in rate limits count requests by the `X-Real-IP` header, so your reverse proxy must overwrite that header with the client address, and the app port must not be reachable except through the proxy. Otherwise a client can send its own value and avoid the limits.
+For production, set `BETTER_AUTH_URL` to the exact HTTPS origin of your deployment. Sign-in rate limits count requests by the `X-Real-IP` header, so your reverse proxy must overwrite that header with the client address, and the app port must not be reachable except through the proxy. Otherwise a client can send its own value and avoid the limits. Public registration limits attempts and open reservations by the same header.
 
 Each address can receive at most five invitation emails an hour from **Team**.
 

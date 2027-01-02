@@ -21,6 +21,7 @@ export const statusLabels = {
 export type TicketStatus = keyof typeof statusLabels;
 export type TicketForm = {
   categoryId: string | null;
+  allocationId: string | null;
   name: string;
   description: string;
   colour: string;
@@ -56,11 +57,43 @@ export type TicketRow = TicketForm & {
   salesStartAt: string | null;
   salesEndAt: string | null;
   issued: number;
+  /** Reservations that are still running. */
+  held: number;
+  /** Sold out because of the event, a day or an allocation, which a registered person may not need. */
+  capacityFull?: boolean;
   archived: boolean;
   credentials: { id: string; expiresAt: string | null; attendeeName: string | null }[];
 };
 
 export type Category = { id: string; name: string; position: number };
+export type Allocation = {
+  id: string;
+  name: string;
+  capacity: number;
+  counting: 'PER_DAY' | 'EVENT';
+  isDefault: boolean;
+};
+export type CapacityView = {
+  dailyCapacity: number | null;
+  holdMinutes: number;
+  lowStockPercent: number;
+  cancellationPolicy: 'RELEASE' | 'KEEP';
+  publicCheckout: boolean;
+  emailReady: boolean;
+  /** `used` is the fullest day for an allocation counted per day. */
+  allocations: (Allocation & { used: number; held: number })[];
+  days: {
+    day: string;
+    override: number | null;
+    capacity: number | null;
+    used: number;
+    held: number;
+  }[];
+  held: number;
+  /** Cancelled places not yet given back. */
+  kept: number;
+  alerts: { label: string; level: 'LOW' | 'SOLD_OUT'; left: number }[];
+};
 export type TicketRequest = {
   id: string;
   ticketName: string;
@@ -85,6 +118,7 @@ export type TicketDashboard = {
   canIssue: boolean;
   tickets: TicketRow[];
   categories: Category[];
+  capacity: CapacityView;
 };
 
 export type PublicTicket = Pick<
@@ -106,7 +140,11 @@ export type PublicTicket = Pick<
   | 'validFrom'
   | 'validThrough'
   | 'salesStart'
-> & { category: string | null };
+> & {
+  category: string | null;
+  /** Visitors can register for it here. */
+  checkout: boolean;
+};
 
 export function ticketRequest<T>(eventId: string, operation: string, body?: object) {
   return apiClient<T>(
@@ -120,4 +158,21 @@ export function publicUnlock(slug: string, body: { token: string } | { code: str
     method: 'POST',
     body: JSON.stringify(body)
   });
+}
+
+export function publicCheckout<T>(
+  slug: string,
+  operation: 'hold' | 'confirm' | 'release',
+  body: object
+) {
+  return apiClient<T>('/public/events/' + slug + '/checkout/' + operation, {
+    method: 'POST',
+    body: JSON.stringify(body),
+    // A release sent while the page closes still goes through.
+    keepalive: operation === 'release'
+  });
+}
+
+export function publicTickets(slug: string) {
+  return apiClient<{ items: PublicTicket[] }>('/public/events/' + slug + '/tickets');
 }

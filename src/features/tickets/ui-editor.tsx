@@ -18,6 +18,7 @@ import { Field } from '@/features/workspace/components/forms';
 import {
   ticketRequest,
   visibilityLabels,
+  type Allocation,
   type Category,
   type TicketForm,
   type TicketRow
@@ -35,6 +36,7 @@ import {
 
 const currencies = Intl.supportedValuesOf('currency').map((value) => ({ value, label: value }));
 const noCategory = '__none';
+const noAllocation = '__none';
 const visibilities: TicketForm['visibility'][] = [
   'PUBLIC',
   'HIDDEN',
@@ -53,6 +55,7 @@ const visibilityHints: Record<TicketForm['visibility'], string> = {
 function blank(currency: string): TicketForm {
   return {
     categoryId: null,
+    allocationId: null,
     name: '',
     description: '',
     colour: '#0b686e',
@@ -120,6 +123,7 @@ export function TicketEditor({
   timezone,
   currency,
   categories,
+  allocations,
   ticket,
   onClose,
   onRefresh,
@@ -129,6 +133,7 @@ export function TicketEditor({
   timezone: string;
   currency: string;
   categories: Category[];
+  allocations: Allocation[];
   ticket?: TicketRow;
   onClose: () => void;
   onRefresh: () => void;
@@ -305,6 +310,18 @@ export function TicketEditor({
               value={form.inventory}
               onChange={(v) => set('inventory', v)}
             />
+            {allocations.length > 0 && (
+              <Field label='Allocation' hint='Which share of the venue these tickets use.'>
+                <Select
+                  options={[
+                    { value: noAllocation, label: 'No allocation' },
+                    ...allocations.map((row) => ({ value: row.id, label: row.name }))
+                  ]}
+                  value={form.allocationId ?? noAllocation}
+                  onValueChange={(v) => set('allocationId', v === noAllocation ? null : v)}
+                />
+              </Field>
+            )}
             <div className='grid grid-cols-3 gap-3'>
               <NumberField
                 label='Min per order'

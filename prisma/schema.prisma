@@ -180,6 +180,18 @@ model Event {
   venue              String?
   expectedAttendance Int?
   ticketCapacity     Int?
+  /// Bumped to lock the event while places are counted and taken.
+  capacityVersion    Int                    @default(0)
+  /// Venue places on each event day, unless EventDayCapacity overrides it.
+  dailyCapacity      Int?
+  holdMinutes        Int                    @default(10)
+  lowStockPercent    Int                    @default(10)
+  cancellationPolicy CancellationPolicy     @default(RELEASE)
+  publicCheckout     Boolean                @default(false)
+  dayCapacities      EventDayCapacity[]
+  allocations        CapacityAllocation[]
+  ticketHolds        TicketHold[]
+  stockAlerts        StockAlert[]
   revenueTarget      Decimal?               @db.Decimal(18, 3)
   expenseBudget      Decimal?               @db.Decimal(18, 3)
   managerId          String?
@@ -725,6 +737,8 @@ model AttendeeRegistration {
   answers      Json
   registeredAt DateTime         @default(now()) @db.Timestamptz(3)
   cancelledAt  DateTime?        @db.Timestamptz(3)
+  /// When the place was given back. Empty while it still counts against capacity.
+  releasedAt   DateTime?        @db.Timestamptz(3)
   tickets      TicketIssuance[]
 
   @@index([attendeeId, registeredAt])
@@ -813,28 +827,28 @@ model TicketCategory {
 }
 
 model TicketType {
-  id                 String             @id @default(cuid())
+  id                 String              @id @default(cuid())
   eventId            String
-  event              Event              @relation(fields: [eventId], references: [id])
+  event              Event               @relation(fields: [eventId], references: [id])
   categoryId         String?
-  category           TicketCategory?    @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  category           TicketCategory?     @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   name               String
   description        String
   colour             String
   pricing            TicketPricing
-  price              Decimal            @db.Decimal(18, 3)
+  price              Decimal             @db.Decimal(18, 3)
   currency           String
   taxMode            TicketTaxMode
   taxLabel           String
-  taxRate            Decimal            @db.Decimal(6, 3)
+  taxRate            Decimal             @db.Decimal(6, 3)
   inventory          Int
   minPurchase        Int
   maxPurchase        Int
   maxPerAttendee     Int
-  salesStart         DateTime?          @db.Timestamptz(3)
-  salesEnd           DateTime?          @db.Timestamptz(3)
-  validFrom          DateTime?          @db.Date
-  validThrough       DateTime?          @db.Date
+  salesStart         DateTime?           @db.Timestamptz(3)
+  salesEnd           DateTime?           @db.Timestamptz(3)
+  validFrom          DateTime?           @db.Date
+  validThrough       DateTime?           @db.Date
   benefits           String
   terms              String
   cancellationPolicy String
@@ -843,16 +857,20 @@ model TicketType {
   waitlistEligible   Boolean
   visibility         TicketVisibility
   control            TicketControl
-  revision           Int                @default(0)
+  revision           Int                 @default(0)
   requestId          String
   createPayload      Json?
-  createdAt          DateTime           @default(now()) @db.Timestamptz(3)
+  createdAt          DateTime            @default(now()) @db.Timestamptz(3)
   credentials        TicketCredential[]
   issuances          TicketIssuance[]
+  allocationId       String?
+  allocation         CapacityAllocation? @relation(fields: [allocationId], references: [id], onDelete: SetNull)
+  holds              TicketHold[]
 
   @@unique([eventId, requestId])
   @@index([eventId, createdAt, id])
   @@index([categoryId])
+  @@index([allocationId])
 }
 
 model TicketCredential {
@@ -875,29 +893,109 @@ model TicketCredential {
 }
 
 model TicketIssuance {
-  id             String                @id @default(cuid())
-  eventId        String
-  event          Event                 @relation(fields: [eventId], references: [id])
-  ticketId       String
-  ticket         TicketType            @relation(fields: [ticketId], references: [id])
-  attendeeId     String
-  attendee       Attendee              @relation(fields: [attendeeId], references: [id])
-  registrationId String?
-  registration   AttendeeRegistration? @relation(fields: [registrationId], references: [id])
-  credentialId   String?
-  credential     TicketCredential?     @relation(fields: [credentialId], references: [id])
-  state          TicketIssuanceState
-  requestId      String
-  code           String?               @unique
-  snapshot       Json?
-  complimentary  Boolean               @default(false)
-  reason         String?
-  createdAt      DateTime              @default(now()) @db.Timestamptz(3)
-  decidedAt      DateTime?             @db.Timestamptz(3)
+  id               String                @id @default(cuid())
+  eventId          String
+  event            Event                 @relation(fields: [eventId], references: [id])
+  ticketId         String
+  ticket           TicketType            @relation(fields: [ticketId], references: [id])
+  attendeeId       String
+  attendee         Attendee              @relation(fields: [attendeeId], references: [id])
+  registrationId   String?
+  registration     AttendeeRegistration? @relation(fields: [registrationId], references: [id])
+  credentialId     String?
+  credential       TicketCredential?     @relation(fields: [credentialId], references: [id])
+  state            TicketIssuanceState
+  requestId        String
+  code             String?               @unique
+  snapshot         Json?
+  complimentary    Boolean               @default(false)
+  reason           String?
+  createdAt        DateTime              @default(now()) @db.Timestamptz(3)
+  decidedAt        DateTime?             @db.Timestamptz(3)
+  /// A voided ticket that still uses inventory, under the KEEP cancellation policy.
+  holdsStock       Boolean               @default(false)
+  /// What an outside payment flow calls the payment for a paid ticket.
+  paymentReference String?
+  holds            TicketHold[]
 
   @@unique([eventId, requestId])
   @@index([ticketId, state])
   @@index([registrationId, state])
   @@index([eventId, state, createdAt])
   @@index([attendeeId])
+}
+
+enum CancellationPolicy {
+  RELEASE
+  KEEP
+}
+
+enum AllocationCounting {
+  PER_DAY
+  EVENT
+}
+
+enum HoldSource {
+  API
+  PUBLIC
+}
+
+model EventDayCapacity {
+  eventId  String
+  event    Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  day      DateTime @db.Date
+  capacity Int
+
+  @@id([eventId, day])
+}
+
+/// A named share of the venue, such as sponsors or staff.
+model CapacityAllocation {
+  id        String             @id @default(cuid())
+  eventId   String
+  event     Event              @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  name      String
+  capacity  Int
+  counting  AllocationCounting
+  /// Where registrations without a ticket count.
+  isDefault Boolean            @default(false)
+  position  Int
+  types     TicketType[]
+
+  @@index([eventId, position])
+}
+
+/// A place set aside while someone checks out. It stops counting once confirmed, released or expired.
+model TicketHold {
+  id          String          @id @default(cuid())
+  eventId     String
+  event       Event           @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  ticketId    String
+  ticket      TicketType      @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  requestId   String
+  source      HoldSource
+  /// A hash of the visitor's address, to limit how much one visitor can hold.
+  clientKey   String?
+  expiresAt   DateTime        @db.Timestamptz(3)
+  releasedAt  DateTime?       @db.Timestamptz(3)
+  confirmedAt DateTime?       @db.Timestamptz(3)
+  issuanceId  String?
+  issuance    TicketIssuance? @relation(fields: [issuanceId], references: [id], onDelete: SetNull)
+  createdAt   DateTime        @default(now()) @db.Timestamptz(3)
+
+  @@unique([eventId, requestId])
+  @@index([eventId, expiresAt])
+  @@index([ticketId, expiresAt])
+  @@index([clientKey, expiresAt])
+}
+
+/// A low or sold-out warning already sent, so each is sent once until stock recovers.
+model StockAlert {
+  eventId   String
+  event     Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  scope     String
+  level     String
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@id([eventId, scope])
 }

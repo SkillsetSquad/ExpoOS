@@ -6,11 +6,20 @@ import { workspaceSnapshot, workspaceTransaction } from '@/features/workspace/da
 import { input } from '@/features/workspace/validation';
 import { attendeeScope, requireTicketPermission, ticketAccess, type TicketContext } from './access';
 import type { TicketDashboard } from './api';
+import { announceStock } from './alerts';
 import { availability } from './availability';
-import { registrationCount } from './capacity';
+import {
+  activeHolds,
+  capacityTransaction,
+  placeChecker,
+  registrationCount,
+  usesStock
+} from './capacity';
 import { catalogueOperation, ticketForm } from './catalogue';
 import { mutateCredential } from './credentials';
+import { confirmReservation, releaseReservation, reserve } from './holds';
 import { decideTicket, issueTicket, voidTicket } from './issue';
+import { capacityView } from './settings';
 
 function name(person: { firstName: string; lastName: string }) {
   return [person.firstName, person.lastName].filter(Boolean).join(' ');
@@ -32,7 +41,12 @@ async function dashboard(ctx: TicketContext): Promise<TicketDashboard> {
     where: { eventId, ...(!canConfigure ? { control: { notIn: ['ARCHIVED', 'DRAFT'] } } : {}) },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     include: {
-      _count: { select: { issuances: { where: { state: 'ISSUED' } } } },
+      _count: {
+        select: {
+          issuances: { where: usesStock },
+          holds: { where: activeHolds(now) }
+        }
+      },
       credentials: {
         where: {
           revokedAt: null,
@@ -47,7 +61,34 @@ async function dashboard(ctx: TicketContext): Promise<TicketDashboard> {
       }
     }
   });
+  const kept = await tx.ticketIssuance.groupBy({
+    by: ['ticketId'],
+    where: { eventId, holdsStock: true },
+    _count: { _all: true }
+  });
+  const full = placeChecker(tx, event, now);
+  const tickets: TicketDashboard['tickets'] = [];
+  // One at a time: a transaction runs its queries on a single connection.
+  for (const { _count: count, ...type } of types)
+    tickets.push({
+      ...ticketForm(type, event.timezone),
+      id: type.id,
+      revision: type.revision,
+      archived: type.control === 'ARCHIVED',
+      issued: count.issuances - (kept.find((row) => row.ticketId === type.id)?._count._all ?? 0),
+      held: count.holds,
+      salesStartAt: type.salesStart?.toISOString() ?? null,
+      salesEndAt: type.salesEnd?.toISOString() ?? null,
+      ...availability(event, type, count.issuances + count.holds, await full(type), now),
+      credentials: type.credentials.map((credential) => ({
+        id: credential.id,
+        attendeeName: credential.attendee ? name(credential.attendee) : null,
+        expiresAt: credential.expiresAt?.toISOString() ?? null
+      }))
+    });
   return {
+    capacity: await capacityView(tx, event, now),
+    tickets,
     event: {
       id: eventId,
       slug: event.everPublished && ['PUBLISHED', 'LIVE'].includes(event.status) ? event.slug : null,
@@ -60,22 +101,7 @@ async function dashboard(ctx: TicketContext): Promise<TicketDashboard> {
     },
     canConfigure,
     canIssue,
-    categories,
-    tickets: types.map(({ _count: count, ...type }) => ({
-      ...ticketForm(type, event.timezone),
-      id: type.id,
-      revision: type.revision,
-      archived: type.control === 'ARCHIVED',
-      issued: count.issuances,
-      salesStartAt: type.salesStart?.toISOString() ?? null,
-      salesEndAt: type.salesEnd?.toISOString() ?? null,
-      ...availability(event, type, registered, count.issuances, now),
-      credentials: type.credentials.map((credential) => ({
-        id: credential.id,
-        attendeeName: credential.attendee ? name(credential.attendee) : null,
-        expiresAt: credential.expiresAt?.toISOString() ?? null
-      }))
-    }))
+    categories
   };
 }
 
@@ -236,8 +262,16 @@ export function ticketPeople(userId: string, eventId: string, query: unknown) {
   return workspaceSnapshot(async (tx) => people(await ticketAccess(tx, userId, eventId), query));
 }
 
-export function updateTickets(userId: string, eventId: string, operation: string, body: unknown) {
-  return workspaceTransaction(async (tx) => {
+const reservations = ['reserve', 'confirm-reservation', 'release-reservation'];
+
+export async function updateTickets(
+  userId: string,
+  eventId: string,
+  operation: string,
+  body: unknown
+) {
+  const run = reservations.includes(operation) ? capacityTransaction : workspaceTransaction;
+  const result = await run(async (tx) => {
     const ctx = await ticketAccess(tx, userId, eventId);
     switch (operation) {
       case 'issue':
@@ -246,12 +280,21 @@ export function updateTickets(userId: string, eventId: string, operation: string
         return decideTicket(ctx, body);
       case 'void':
         return voidTicket(ctx, body);
+      case 'reserve':
+        return reserve(ctx, body);
+      case 'confirm-reservation':
+        return confirmReservation(ctx, body);
+      case 'release-reservation':
+        return releaseReservation(ctx, body);
       case 'credential':
       case 'revoke':
         return mutateCredential(ctx, operation, body);
       case 'save':
       case 'state':
       case 'capacity':
+      case 'allocation':
+      case 'remove-allocation':
+      case 'release-kept':
       case 'category':
       case 'remove-category':
       case 'reorder-categories':
@@ -260,4 +303,8 @@ export function updateTickets(userId: string, eventId: string, operation: string
         return missing();
     }
   });
+  // A reservation can still lapse, so it changes no warning until it is confirmed.
+  if (!['reserve', 'release-reservation', 'credential', 'revoke'].includes(operation))
+    await announceStock(eventId);
+  return result;
 }
