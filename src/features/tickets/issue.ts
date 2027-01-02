@@ -20,6 +20,7 @@ import {
   ticketAudit,
   type TicketContext
 } from './access';
+import { OperationError } from '@/server/entrypoint-policy';
 import { availability } from './availability';
 import { issuedCount, registrationCount } from './capacity';
 import { findTicket, requestKey, ticketForm } from './catalogue';
@@ -240,6 +241,12 @@ export async function decideTicket(ctx: TicketContext, body: unknown) {
   if (state.status !== 'AVAILABLE') conflict(state.reason + '.');
   const complimentary = data.complimentary === true;
   checkComplimentary(row.ticket, complimentary);
+  // Registering copies the shared profile into this event, where the key could then read it.
+  if (!registration && ctx.eventOnly)
+    throw new OperationError(
+      403,
+      'This person is not registered for the event. Approve in the dashboard or with an all-events key.'
+    );
   const registrationId =
     registration?.id ?? (await register(tx, actor, event.id, row.attendee, 'Ticket', [])).id;
   const saved = await tx.ticketIssuance.update({

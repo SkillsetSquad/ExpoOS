@@ -223,6 +223,11 @@ export function ticketList(
   });
 }
 
+/** The event's own settings, for callers that need no ticket data. */
+export function ticketEvent(userId: string, eventId: string) {
+  return workspaceSnapshot(async (tx) => (await ticketAccess(tx, userId, eventId)).event);
+}
+
 export function ticketDashboard(userId: string, eventId: string) {
   return workspaceSnapshot(async (tx) => dashboard(await ticketAccess(tx, userId, eventId)));
 }

@@ -1,6 +1,11 @@
 import 'server-only';
 import type { TicketForm, TicketRow } from '@/features/tickets/api';
-import { ticketDashboard, ticketList, updateTickets } from '@/features/tickets/dashboard';
+import {
+  ticketDashboard,
+  ticketEvent,
+  ticketList,
+  updateTickets
+} from '@/features/tickets/dashboard';
 import { OperationError } from '@/server/entrypoint-policy';
 import type { ApiKeyPrincipal } from '../keys';
 import { grants, type Access } from '../scopes';
@@ -27,7 +32,8 @@ const newTicket: Omit<TicketForm, 'name' | 'inventory' | 'currency'> = {
   price: '0',
   taxMode: 'NONE',
   taxLabel: '',
-  taxRate: '0',
+  // Left empty so that a taxed type is refused until the caller states the rate.
+  taxRate: '',
   minPurchase: 1,
   maxPurchase: 10,
   maxPerAttendee: 1,
@@ -228,7 +234,7 @@ const secretNotes = [
 ];
 
 async function makeSecret(userId: string, eventId: string, fields: Body) {
-  const { event } = await ticketDashboard(userId, eventId);
+  const event = await ticketEvent(userId, eventId);
   return updateTickets(userId, eventId, 'credential', { ...fields, timezone: event.timezone });
 }
 
@@ -286,7 +292,7 @@ export const ticketTypeGroup: Group = {
       response: typeExample,
       errors: [[409, 'This requestId was used for different details.']],
       run: async ({ key, userId, params, body }) => {
-        const { event } = await ticketDashboard(userId, params.eventId);
+        const event = await ticketEvent(userId, params.eventId);
         const saved = (await updateTickets(userId, params.eventId, 'save', {
           ...newTicket,
           currency: event.currency,
@@ -320,6 +326,8 @@ export const ticketTypeGroup: Group = {
         const { row, event } = await findType(userId, params.eventId, params.ticketTypeId);
         await updateTickets(userId, params.eventId, 'save', {
           ...formFields(row),
+          // An untaxed type stores 0, which must not stand in for a rate when tax is turned on.
+          ...(row.taxMode === 'NONE' ? { taxRate: '' } : {}),
           ...(body as Body),
           id: row.id,
           timezone: event.timezone
@@ -628,7 +636,8 @@ export const ticketGroup: Group = {
       summary: 'Issues the ticket that was waiting for approval.',
       notes: [
         'Also needs the attendees:write permission.',
-        'If the request can no longer be honoured it is closed instead: status is stale and reason says why.'
+        'If the request can no longer be honoured it is closed instead: status is stale and reason says why.',
+        'A key limited to some events can approve only people already registered for the event.'
       ],
       body: [bool('complimentary', 'Must be true for a paid ticket.')],
       example: { body: { complimentary: true } },
@@ -639,6 +648,7 @@ export const ticketGroup: Group = {
         reason: null
       },
       errors: [
+        [403, 'The person is not registered and the key does not reach all events.'],
         [409, 'The request was already resolved.'],
         [409, 'The ticket type is paused or sold out.']
       ],

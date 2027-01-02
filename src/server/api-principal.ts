@@ -9,6 +9,8 @@ export type ApiPrincipal = {
   agreements: boolean;
   /** Whether it may handle ticket holders, who are attendees. */
   attendees: boolean;
+  /** Limited to some events, so it must not read data shared between them. */
+  eventOnly: boolean;
 };
 
 const store = new AsyncLocalStorage<ApiPrincipal>();

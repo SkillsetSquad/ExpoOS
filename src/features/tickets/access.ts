@@ -18,7 +18,8 @@ export async function ticketAccess(tx: Transaction, userId: string, eventId: str
     : directory ||
       member.grants.some((grant) => grant.eventId === eventId && grant.permission === 'ATTENDEES');
   if (!canConfigure && !canIssue) return missing();
-  return { tx, event, directory, canConfigure, canIssue, actor: member.user };
+  const eventOnly = key?.eventOnly ?? false;
+  return { tx, event, directory, canConfigure, canIssue, eventOnly, actor: member.user };
 }
 
 export type TicketContext = Awaited<ReturnType<typeof ticketAccess>>;

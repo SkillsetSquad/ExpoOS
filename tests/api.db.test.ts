@@ -954,6 +954,40 @@ function form(fields: Record<string, string | File>) {
     const types = await (await send(full, 'GET', mine + '/ticket-types')).text();
     assert.ok(types.includes(invited.body.id) && !types.includes('Hidden'));
 
+    // Approving would copy a shared profile into this event, so an event key cannot do it.
+    const vip = await post(mine + '/ticket-types', {
+      requestId: uuid(),
+      name: 'Approval',
+      inventory: 5,
+      control: 'OPEN',
+      approvalRequired: true
+    });
+    const asked = await post(mine + '/tickets', {
+      requestId: uuid(),
+      ticketTypeId: vip.body.id,
+      firstName: 'Hiddenrequest',
+      email: 'request@example.test'
+    });
+    assert.equal(asked.body.status, 'pending', JSON.stringify(asked.body));
+    const decision = mine + '/ticket-requests/' + asked.body.id + '/approve';
+    assert.equal(await status('POST', decision, {}, full), 403);
+    const seen = await (await send(full, 'GET', mine + '/registrations')).text();
+    assert.ok(!seen.includes('Hiddenrequest'), seen);
+    assert.equal((await post(decision, {})).body.status, 'issued');
+
+    // Turning tax on without a rate is refused, not saved as 0%.
+    const taxed = { pricing: 'PAID', price: '5', taxMode: 'EXCLUSIVE', taxLabel: 'VAT' };
+    const untaxed = { requestId: uuid(), name: 'Untaxed', inventory: 5 };
+    assert.equal(
+      (await post(mine + '/ticket-types', { ...untaxed, requestId: uuid(), ...taxed })).status,
+      400
+    );
+    const flat = (await post(mine + '/ticket-types', untaxed)).body;
+    assert.equal(
+      await status('PATCH', mine + '/ticket-types/' + flat.id, { revision: 0, ...taxed }, all),
+      400
+    );
+
     // Ticket holders are attendees, so selling also needs that permission.
     const { key: shopkeeper } = await makeKey('owner', { scopes: ['tickets:write'] });
     assert.equal(await status('GET', mine + '/ticket-types', undefined, shopkeeper), 200);
