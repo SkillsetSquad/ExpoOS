@@ -114,9 +114,13 @@ curl "http://localhost:3521/api/v1/me" \
 
 ### Email and production settings
 
-The first owner can sign up without email delivery or verification. Set `ZEPTOMAIL_TOKEN` and `ZEPTOMAIL_FROM_ADDRESS` for team invitations, email verification, and password recovery. When verification is enabled, password reset links go to the owner, verified accounts, and accounts with a pending invitation. Completing a reset verifies the address.
+The first owner can sign up and sign in before email is configured. For a fresh server, restrict access at the reverse proxy to the installer until the owner has registered, then open the instance to its intended users.
 
-Set `AUTH_DISABLE_EMAIL_VERIFICATION=true` and restart ExpoOS to temporarily let invitees accept without a separate verification step. Invitation links still apply to the invited address. Set the switch back to `false` to restore verification.
+After signing in as the owner, open **Organization → Email**. Enter the public SMTP hostname, account credentials, and an authorized sender address. Choose STARTTLS on port 587 or TLS on port 465. **Verify and save** checks the connection and login. **Send test email** sends a message to the owner's account address. Check that inbox to confirm delivery.
+
+Email verification is required for invited users by default. The owner can change it in the same panel. Invitees still need an invitation for their address when verification is off. Turning verification back on signs out unverified team members until they verify their address or complete an emailed password reset.
+
+When upgrading from the ZeptoMail API, apply the database migration and save SMTP settings in the dashboard before resuming email delivery. The release replaces the `ZEPTOMAIL_*` and `AUTH_DISABLE_EMAIL_VERIFICATION` environment settings. Review the dashboard verification policy if the previous installation used the override. If you rotate `BETTER_AUTH_SECRET`, enter the SMTP password again to encrypt it with the new key.
 
 For production, set `BETTER_AUTH_URL` to the exact HTTPS origin of your deployment. Sign-in rate limits count requests by the `X-Real-IP` header, so your reverse proxy must overwrite that header with the client address, and the app port must not be reachable except through the proxy. Otherwise a client can send its own value and avoid the limits.
 

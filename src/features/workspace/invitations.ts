@@ -2,7 +2,8 @@ import 'server-only';
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { appOrigin, emailVerified, localAuth } from '@/features/auth/config';
+import { appOrigin, localAuth } from '@/features/auth/config';
+import { verificationRequired } from '@/features/email/data';
 import { sendAuthMail } from '@/features/auth/api/data/mail';
 import { getPrisma } from '@/server/db/prisma';
 import { OperationError } from '@/server/entrypoint-policy';
@@ -128,8 +129,7 @@ export async function deliverInvitation({ id, email, token, tokenDigest }: Deliv
       subject: 'You’re invited to ExpoOS',
       body: 'You’ve been invited to join an ExpoOS team. This invitation expires in seven days.',
       button: 'Open invitation',
-      link: appOrigin + '/invite#' + token,
-      key: 'team-invitation/' + id + '/' + tokenDigest.slice(0, 12)
+      link: appOrigin + '/invite#' + token
     });
     delivery = 'SENT';
   } catch {
@@ -294,7 +294,7 @@ export async function acceptInvitation(userId: string, token: string | undefined
     if (!user || user.email.trim().toLowerCase() !== invite.email) {
       throw new OperationError(403, 'Sign in with the email address on this invitation.');
     }
-    if (!emailVerified(user))
+    if (!user.emailVerified && (await verificationRequired(tx)))
       throw new OperationError(403, 'Verify your email address before accepting.');
     const status = invitationStatus(invite);
     if (status !== 'pending') {

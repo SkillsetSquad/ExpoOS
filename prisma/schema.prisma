@@ -120,6 +120,20 @@ model Organization {
   companies   Company[]
   attendees   Attendee[]
   apiKeys     ApiKey[]
+  email       EmailSettings?
+}
+
+model EmailSettings {
+  organizationId       Int          @id
+  organization         Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  revision             Int          @default(0)
+  verificationRequired Boolean      @default(true)
+  hostname             String?
+  port                 Int?
+  username             String?
+  passwordEncrypted    String?
+  fromAddress          String?
+  fromName             String?
 }
 
 enum EventStatus {

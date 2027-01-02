@@ -2,13 +2,19 @@ import 'server-only';
 import { after } from 'next/server';
 import { betterAuth } from 'better-auth';
 import { createAuthMiddleware } from 'better-auth/api';
-import { activeOwner, auditAuth, type Transaction } from '@/features/workspace/data';
+import {
+  activeMembership,
+  activeOwner,
+  auditAuth,
+  type Transaction
+} from '@/features/workspace/data';
 import { hasPendingInvitation } from '@/features/workspace/invitations';
 import { twoFactor } from 'better-auth/plugins';
 import { prismaAdapter } from '@better-auth/prisma-adapter';
 import { getPrisma } from '@/server/db/prisma';
 import type { PrismaClient } from '@prisma/expoos-client';
-import { appOrigin, emailVerificationDisabled, localAuth } from '../../config';
+import { verificationRequired } from '@/features/email/data';
+import { appOrigin, localAuth } from '../../config';
 import { sendAuthMail } from './mail';
 
 /** Runs the work once the response has gone, so its duration reveals nothing to the caller. */
@@ -68,13 +74,13 @@ function buildAuth({ db, secret, verificationDisabled }: AuthSettings) {
       },
       sendResetPassword: ({ user, token }) =>
         afterResponse(async () => {
-          // An invited person with an unverified account has no other way back in.
+          // Pending invitees and existing team members can recover and prove their address.
           const invited = !user.emailVerified && (await hasPendingInvitation(user.email));
           if (
             !verificationDisabled &&
             !user.emailVerified &&
             !invited &&
-            !(await activeOwner(getPrisma(), { id: user.id, disabled: false }))
+            !(await activeMembership(getPrisma(), user.id))
           )
             return;
           const link = new URL('/sign-in', appOrigin);
@@ -146,11 +152,11 @@ export function firstOwnerAuth(tx: Transaction) {
 }
 
 /** The regular auth instance follows the installation's email verification setting. */
-export function getAuth() {
+export async function getAuth(required?: boolean) {
   const settings = {
     db: getPrisma(),
     secret: authSecret(),
-    verificationDisabled: emailVerificationDisabled()
+    verificationDisabled: !(required ?? (await verificationRequired()))
   };
   const key = [settings.secret, settings.verificationDisabled].join();
   if (shared?.db !== settings.db || shared.key !== key)
@@ -158,9 +164,9 @@ export function getAuth() {
   return shared.auth;
 }
 
-export async function passwordSignInAuth(body: unknown) {
+export async function passwordSignInAuth(body: unknown, required: boolean) {
   if (
-    !emailVerificationDisabled() &&
+    required &&
     body &&
     typeof body === 'object' &&
     'email' in body &&
@@ -174,5 +180,5 @@ export async function passwordSignInAuth(body: unknown) {
     });
     if (owner) return buildAuth({ db, secret: authSecret(), verificationDisabled: true });
   }
-  return getAuth();
+  return getAuth(required);
 }

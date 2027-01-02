@@ -1,5 +1,5 @@
 import { redirect } from 'next/navigation';
-import { emailVerificationDisabled } from '@/features/auth/config';
+import { verificationRequired } from '@/features/email/data';
 import { readAccount } from '@/features/auth/operations';
 import ProfileViewPage from '@/features/profile/components/profile-view-page';
 
@@ -13,7 +13,7 @@ export default async function Account() {
       email={account.email}
       emailVerified={account.emailVerified}
       twoFactorEnabled={account.twoFactorEnabled}
-      showEmailVerification={!emailVerificationDisabled()}
+      showEmailVerification={await verificationRequired()}
     />
   );
 }

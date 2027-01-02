@@ -1,24 +1,15 @@
 import 'server-only';
-import { randomUUID } from 'node:crypto';
-import { sendEmail } from './send-email';
+import { sendEmail } from '@/features/email/delivery';
 
 export async function sendAuthMail(
   to: string,
-  {
-    subject,
-    body,
-    button,
-    link,
-    key = 'account-email/' + randomUUID()
-  }: { subject: string; body: string; button: string; link: string; key?: string }
+  { subject, body, button, link }: { subject: string; body: string; button: string; link: string }
 ) {
   const href = link.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
-  const failure = await sendEmail({
+  await sendEmail({
     to,
     subject,
     html: `<h1>ExpoOS</h1><p>${body}</p><a href="${href}">${button}</a>`,
-    text: body + '\n\n' + link,
-    key
+    text: body + '\n\n' + link
   });
-  if (failure) throw new Error('Mail delivery request failed');
 }

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createApiKey, revokeApiKey } from '@/features/api/keys';
+import { changeVerification, disconnectSmtp, saveSmtp, testSmtp } from '@/features/email/settings';
 import { defineRoute } from '@/server/entrypoints';
 import { CookieResult, OperationError } from '@/server/entrypoint-policy';
 import {
@@ -24,6 +25,18 @@ export const POST = defineRoute('signed-in', async ({ params, body, request }, i
   switch (params.operation) {
     case 'organization':
       await updateOrganization(userId, body);
+      return { saved: true };
+    case 'email-smtp':
+      await saveSmtp(userId, request!.headers, body);
+      return { saved: true };
+    case 'email-disconnect':
+      await disconnectSmtp(userId, request!.headers, body);
+      return { disconnected: true };
+    case 'email-test':
+      await testSmtp(userId, body);
+      return { accepted: true };
+    case 'email-verification':
+      await changeVerification(userId, request!.headers, body);
       return { saved: true };
     case 'create-event':
       return saveEvent(userId, body);

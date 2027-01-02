@@ -19,9 +19,16 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { readFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { text } from 'node:stream/consumers';
-import type { AddressInfo } from 'node:net';
+import { startMailFixture, testSmtp } from './fixtures/smtp';
+import { encryptSmtpPassword, emailSettingsView } from '@/features/email/data';
+import {
+  changeVerification,
+  disconnectSmtp,
+  saveSmtp,
+  testSmtp as sendSmtpTest
+} from '@/features/email/settings';
+import { isPublicSmtpAddress, runSmtp } from '@/features/email/smtp';
+import { POST as postWorkspace } from '@/app/api/workspace/[operation]/route';
 import { POST as openInvitation } from '@/app/api/invitations/open/route';
 import { POST as postAuth } from '@/app/api/auth/[...all]/route';
 import {
@@ -101,8 +108,15 @@ function createUser(db: PrismaClient, id: string, emailVerified = true) {
 
 async function createOwner(db: PrismaClient) {
   await createUser(db, 'owner');
-  await db.organization.create({ data: { id: organizationId, ...organization } });
+  await db.organization.create({
+    data: { id: organizationId, ...organization, email: { create: mailConfig() } }
+  });
   await db.membership.create({ data: { organizationId, userId: 'owner', role: 'OWNER' } });
+}
+
+function mailConfig() {
+  const { password: secret, ...fields } = testSmtp;
+  return { ...fields, port: 587, passwordEncrypted: encryptSmtpPassword(secret) };
 }
 
 function emailed(to: string, pattern: RegExp) {
@@ -229,25 +243,38 @@ const newIssue = (ticketId: string, person: string) => ({
   requestId: randomUUID()
 });
 
+test('SMTP address classification allows public IPv4 and IPv6 only', () => {
+  for (const address of ['8.8.4.4', '2606:4700::1111'])
+    assert.equal(isPublicSmtpAddress(address), true);
+  for (const address of [
+    '127.0.0.1',
+    '10.0.0.1',
+    '169.254.169.254',
+    '168.63.129.16',
+    '100.64.0.1',
+    '224.0.0.1',
+    '::1',
+    '::ffff:8.8.4.4',
+    '64:ff9b::a00:1',
+    'fd00::1',
+    'fe80::1',
+    '3fff::1'
+  ]) {
+    assert.equal(isPublicSmtpAddress(address), false, address);
+  }
+});
+
 (url ? describe : describe.skip)('workspace against PostgreSQL', () => {
   const saved = { ...process.env };
-  const mail = createServer(async (request, response) => {
-    const body = JSON.parse(await text(request));
-    mailbox.push({ to: body.to[0].email_address.address, text: body.textbody });
-    response.setHeader('content-type', 'application/json').end('{}');
-  });
+  let stopMail: () => Promise<void>;
 
   before(async () => {
-    await new Promise<void>((resolve) => mail.listen(0, '127.0.0.1', resolve));
-    process.env.AUTH_DISABLE_EMAIL_VERIFICATION = 'false';
-    process.env.ZEPTOMAIL_TOKEN = 'test';
-    process.env.ZEPTOMAIL_FROM_ADDRESS = 'expoos@example.test';
-    process.env.ZEPTOMAIL_API_URL = 'http://127.0.0.1:' + (mail.address() as AddressInfo).port;
     process.env.BETTER_AUTH_SECRET ||= 'test-secret-that-is-at-least-32-characters';
+    stopMail = await startMailFixture(mailbox);
   });
 
-  after(() => {
-    mail.close();
+  after(async () => {
+    await stopMail?.();
     process.env = saved;
   });
 
@@ -1089,8 +1116,165 @@ const newIssue = (ticketId: string, person: string) => ({
     assert.equal((await authPost('sign-in/email', { email: user.email, password })).status, 200);
     assert.equal(mailbox.length, 0);
     await authPost('request-password-reset', { email: user.email });
+    assert.equal(mailbox.length, 0);
+    await db.emailSettings.create({ data: { organizationId, ...mailConfig() } });
+    await authPost('request-password-reset', { email: user.email });
     assert.ok(emailed(user.email, /reset=([\w-]+)/));
   });
+
+  database(
+    'owners configure SMTP over TLS and failed changes keep the previous settings',
+    async (db) => {
+      const signedUp = await signup(address('settings-owner'));
+      assert.equal(signedUp.status, 201);
+      const cookie = signedUp.headers.getSetCookie()[0]!.split(';')[0];
+      const headers = new Headers({ cookie, host: appHost, origin: appOrigin });
+      const owner = await db.user.findUniqueOrThrow({
+        where: { email: address('settings-owner') }
+      });
+      const input = { ...testSmtp, currentPassword: password, port: '465', fromName: 'ExpoOS' };
+
+      assert.equal((await emailSettingsView()).configured, false);
+      await assert.rejects(
+        saveSmtp(owner.id, headers, { ...input, revision: 0, currentPassword: 'incorrect' }),
+        { status: 403 }
+      );
+      assert.equal(await db.emailSettings.count(), 0);
+      await saveSmtp(owner.id, headers, { ...input, revision: 0 });
+      const saved = await db.emailSettings.findUniqueOrThrow({ where: { organizationId } });
+      assert.equal(saved.revision, 1);
+      assert.notEqual(saved.passwordEncrypted, testSmtp.password);
+      assert.equal('passwordEncrypted' in (await emailSettingsView()), false);
+      assert.equal(JSON.stringify(await emailSettingsView()).includes(testSmtp.password), false);
+
+      await assert.rejects(saveSmtp(owner.id, headers, { ...input, revision: 0 }), { status: 409 });
+      await assert.rejects(
+        saveSmtp(owner.id, headers, { ...input, revision: 1, password: 'incorrect' }),
+        { status: 400, message: 'The SMTP server rejected the username or password.' }
+      );
+      assert.deepEqual(await db.emailSettings.findUnique({ where: { organizationId } }), saved);
+      await sendSmtpTest(owner.id, { revision: 1 });
+      assert.deepEqual(
+        mailbox.map(({ to }) => to),
+        [owner.email]
+      );
+      await disconnectSmtp(owner.id, headers, { revision: 1, currentPassword: password });
+      assert.equal((await emailSettingsView()).configured, false);
+      assert.equal((await emailSettingsView()).verificationRequired, true);
+      assert.equal(
+        JSON.stringify(await db.auditEntry.findMany()).includes(testSmtp.password),
+        false
+      );
+    }
+  );
+
+  database(
+    'SMTP rejects non-owner operations, other origins, unsafe addresses and invalid TLS',
+    async (db) => {
+      const first = await signup(address('settings-owner'));
+      const cookie = first.headers.getSetCookie()[0]!.split(';')[0];
+      const owner = await db.user.findUniqueOrThrow({
+        where: { email: address('settings-owner') }
+      });
+      await createUser(db, 'other-admin');
+      await db.membership.create({
+        data: { organizationId, userId: 'other-admin', role: 'ADMIN' }
+      });
+      await assert.rejects(sendSmtpTest('other-admin', { revision: 0 }), { status: 403 });
+      const request = new Request(appOrigin + '/api/workspace/email-test', {
+        method: 'POST',
+        headers: {
+          origin: 'https://other.example',
+          host: appHost,
+          cookie,
+          'sec-fetch-site': 'cross-site'
+        }
+      });
+      assert.equal(
+        (await postWorkspace(request, { params: Promise.resolve({ operation: 'email-test' }) }))
+          .status,
+        403
+      );
+      const args = { ...testSmtp, port: 587, fromName: null } as const;
+      for (const hostname of ['blocked.example.test', '127.0.0.1'])
+        await assert.rejects(runSmtp({ ...args, hostname }), { reason: 'hostname' });
+      // The owner must be told the certificate is the problem, with either kind of TLS.
+      for (const port of [465, 587] as const)
+        for (const hostname of ['untrusted.example.test', 'wrong-name.example.test'])
+          await assert.rejects(runSmtp({ ...args, port, hostname }), { reason: 'tls' });
+      assert.deepEqual(mailbox, []);
+      assert.equal(await db.auditEntry.count({ where: { action: { startsWith: 'email.' } } }), 0);
+      for (let index = 0; index < 5; index++)
+        await assert.rejects(sendSmtpTest(owner.id, { revision: 0 }), { status: 409 });
+      await assert.rejects(sendSmtpTest(owner.id, { revision: 0 }), { status: 429 });
+    }
+  );
+
+  database(
+    'turning verification back on revokes unverified sessions and supports recovery',
+    async (db) => {
+      const first = await signup(address('settings-owner'));
+      const cookie = first.headers.getSetCookie()[0]!.split(';')[0];
+      const headers = new Headers({ cookie, host: appHost, origin: appOrigin });
+      const owner = await db.user.findUniqueOrThrow({
+        where: { email: address('settings-owner') }
+      });
+      const update = { currentPassword: password };
+
+      await changeVerification(owner.id, headers, {
+        ...update,
+        revision: 0,
+        verificationRequired: false
+      });
+      await assert.rejects(
+        changeVerification(owner.id, headers, {
+          ...update,
+          revision: (await emailSettingsView()).revision,
+          verificationRequired: true
+        }),
+        { status: 409 }
+      );
+      await saveSmtp(owner.id, headers, {
+        ...testSmtp,
+        ...update,
+        revision: (await emailSettingsView()).revision,
+        port: '587',
+        fromName: ''
+      });
+      const email = address('needs-verification');
+      const token = await invite(owner.id, 'needs-verification');
+      const signUp = await authPost(
+        'sign-up/email',
+        { email, name: 'Team member', password },
+        inviteCookieName + '=' + token
+      );
+      assert.equal(signUp.status, 200);
+      const staff = await db.user.findUniqueOrThrow({ where: { email } });
+      assert.equal(staff.emailVerified, false);
+      await acceptInvitation(staff.id, token);
+      assert.ok(await db.session.count({ where: { userId: staff.id } }));
+
+      await changeVerification(owner.id, headers, {
+        ...update,
+        revision: (await emailSettingsView()).revision,
+        verificationRequired: true
+      });
+      assert.equal(await db.session.count({ where: { userId: staff.id } }), 0);
+      assert.ok(await db.session.count({ where: { userId: owner.id } }));
+      await authPost('request-password-reset', { email });
+      const reset = emailed(email, /reset=([\w-]+)/);
+      assert.ok(reset);
+      assert.equal(
+        (await authPost('reset-password', { token: reset, newPassword: password })).status,
+        200
+      );
+      assert.equal(
+        (await db.user.findUniqueOrThrow({ where: { id: staff.id } })).emailVerified,
+        true
+      );
+      assert.equal((await authPost('sign-in/email', { email, password })).status, 200);
+    }
+  );
 
   database(
     'unchanged normalized values preserve revision and audit while stale writes still conflict',
@@ -1182,49 +1366,49 @@ const newIssue = (ticketId: string, person: string) => ({
     'temporary email verification bypass covers invitation signup and password reset',
     async (db) => {
       await createOwner(db);
-      process.env.AUTH_DISABLE_EMAIL_VERIFICATION = 'true';
-      try {
-        const email = address('new-staff');
-        const token = await invite('owner', 'new-staff');
-        const cookie = inviteCookieName + '=' + token;
-        const response = (await authPost(
-          'sign-up/email',
-          { email, name: 'New staff', password },
-          cookie
-        )) as Response;
-        assert.equal(response.status, 200);
-        assert.ok((await response.json()).token);
-        assert.equal(mailbox.length, 1);
+      await db.emailSettings.update({
+        where: { organizationId },
+        data: { verificationRequired: false }
+      });
 
-        const staff = await db.user.findUniqueOrThrow({ where: { email } });
-        await assert.rejects(acceptInvitation('owner', token), { status: 403 });
-        await acceptInvitation(staff.id, token);
-        assert.equal((await activeMembership(db, staff.id))?.role, 'STAFF');
-        await assert.rejects(authPost('send-verification-email', { email }), { status: 404 });
-        await assert.rejects(
-          authEndpoint({
-            params: {},
-            query: {},
-            body: undefined,
-            request: new Request(appOrigin + '/api/auth/verify-email', {
-              headers: { host: appHost }
-            })
-          }),
-          { status: 404 }
-        );
+      const email = address('new-staff');
+      const token = await invite('owner', 'new-staff');
+      const cookie = inviteCookieName + '=' + token;
+      const response = (await authPost(
+        'sign-up/email',
+        { email, name: 'New staff', password },
+        cookie
+      )) as Response;
+      assert.equal(response.status, 200);
+      assert.ok((await response.json()).token);
+      assert.equal(mailbox.length, 1);
 
-        await authPost('request-password-reset', { email });
-        const reset = emailed(email, /reset=([\w-]+)/);
-        assert.ok(reset);
-        const resetResponse = (await authPost('reset-password', {
-          token: reset,
-          newPassword: password
-        })) as Response;
-        assert.equal(resetResponse.status, 200);
-        assert.equal((await db.user.findUniqueOrThrow({ where: { email } })).emailVerified, false);
-      } finally {
-        process.env.AUTH_DISABLE_EMAIL_VERIFICATION = 'false';
-      }
+      const staff = await db.user.findUniqueOrThrow({ where: { email } });
+      await assert.rejects(acceptInvitation('owner', token), { status: 403 });
+      await acceptInvitation(staff.id, token);
+      assert.equal((await activeMembership(db, staff.id))?.role, 'STAFF');
+      await assert.rejects(authPost('send-verification-email', { email }), { status: 404 });
+      await assert.rejects(
+        authEndpoint({
+          params: {},
+          query: {},
+          body: undefined,
+          request: new Request(appOrigin + '/api/auth/verify-email', {
+            headers: { host: appHost }
+          })
+        }),
+        { status: 404 }
+      );
+
+      await authPost('request-password-reset', { email });
+      const reset = emailed(email, /reset=([\w-]+)/);
+      assert.ok(reset);
+      const resetResponse = (await authPost('reset-password', {
+        token: reset,
+        newPassword: password
+      })) as Response;
+      assert.equal(resetResponse.status, 200);
+      assert.equal((await db.user.findUniqueOrThrow({ where: { email } })).emailVerified, false);
     }
   );
 

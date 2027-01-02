@@ -1,3 +1,5 @@
+import { emailSettingsView } from '@/features/email/data';
+import { EmailSettingsPanel } from '@/features/email/settings-panel';
 import { PageShell } from '@/components/layout/page-shell';
 import { requireWorkspaceManager } from '@/features/workspace/access';
 import { OrganizationForm } from '@/features/workspace/components/organization-form';
@@ -6,9 +8,9 @@ import { currencies, currentTimezone, timezones } from '@/features/workspace/val
 export const metadata = { title: 'Organization' };
 
 export default async function OrganizationPage() {
-  const {
-    member: { organization }
-  } = await requireWorkspaceManager();
+  const { user, member } = await requireWorkspaceManager();
+  const { organization } = member;
+  const email = member.role === 'OWNER' ? await emailSettingsView() : null;
   return (
     <PageShell
       title='Organization'
@@ -20,6 +22,7 @@ export default async function OrganizationPage() {
         currencies={currencies}
         timezones={timezones}
       />
+      {email && <EmailSettingsPanel settings={email} ownerEmail={user.email} />}
     </PageShell>
   );
 }

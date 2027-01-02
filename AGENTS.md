@@ -8,6 +8,7 @@ ExpoOS is MIT-licensed, self-hostable event management software. It grew out of 
 - Keep routes and layouts in `src/app`, feature logic in `src/features`, and shared UI in `src/components`. Reuse the existing components and theme tokens in `src/styles`.
 - Keep authentication, authorization, and database access on the server. Follow the existing authentication and route patterns in `src/features/auth` and `src/server`.
 - Keep Prisma schema changes and their migrations together under `prisma`. Use a dedicated local database for development and verification. Put example values in `.env.example` and keep real credentials in local environment configuration.
+- Always run pending Prisma migrations on the intended local development or test database with `bun run db:deploy` before verifying a workflow that depends on them. After authoring a migration, run it locally and confirm with `bun --bun run prisma migrate status` before reporting the work complete. Run migrations on a production database only when the user authorizes that deployment.
 - Use Bun and update `bun.lock` when changing dependencies.
 - Use Context7 for current library, framework, SDK, API, CLI, and cloud service documentation. Resolve the library ID unless it was supplied, select the version that matches the project, and query with the full question.
 

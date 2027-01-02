@@ -6,11 +6,15 @@ import { OperationError, type OperationInput } from '@/server/entrypoint-policy'
 import { getAuth, passwordSignInAuth } from './api/data/provider';
 import { authorizeInviteSignup } from '@/features/workspace/invitations';
 import { ownerMembership } from '@/features/workspace/data';
-import { appOrigin, appHost, emailVerificationDisabled } from './config';
+import { verificationRequired } from '@/features/email/data';
+import { appOrigin, appHost } from './config';
 import { createFirstOwner } from './owner-signup';
 
 async function account(h: Headers) {
-  const session = await getAuth().api.getSession({
+  const required = await verificationRequired();
+  const session = await (
+    await getAuth(required)
+  ).api.getSession({
     headers: h,
     query: { disableCookieCache: true, disableRefresh: true }
   });
@@ -19,9 +23,9 @@ async function account(h: Headers) {
     where: {
       id: session.user.id,
       disabled: false,
-      ...(emailVerificationDisabled()
-        ? {}
-        : { OR: [{ emailVerified: true }, { memberships: { some: ownerMembership } }] })
+      ...(required
+        ? { OR: [{ emailVerified: true }, { memberships: { some: ownerMembership } }] }
+        : {})
     },
     select: { id: true, name: true, email: true, emailVerified: true, twoFactorEnabled: true }
   });
@@ -58,12 +62,10 @@ export async function authEndpoint({ request, body }: OperationInput) {
   if (request.method === 'POST' && request.headers.get('origin') !== appOrigin)
     throw new OperationError(403);
   if (path === 'first-owner') return createFirstOwner(body, request.headers);
-  if (
-    emailVerificationDisabled() &&
-    (path === 'send-verification-email' || path === 'verify-email')
-  )
-    throw new OperationError(404);
   if (path === 'sign-up/email') await authorizeInviteSignup(request, body);
+  const required = await verificationRequired();
+  if (!required && (path === 'send-verification-email' || path === 'verify-email'))
+    throw new OperationError(404);
   if (path === 'send-verification-email') {
     const session = await account(request.headers);
     if (
@@ -75,6 +77,8 @@ export async function authEndpoint({ request, body }: OperationInput) {
     )
       throw new OperationError(403);
   }
-  const auth = path === 'sign-in/email' ? await passwordSignInAuth(body) : getAuth();
+  const auth = await (path === 'sign-in/email'
+    ? passwordSignInAuth(body, required)
+    : getAuth(required));
   return auth.handler(new Request(appOrigin + url.pathname + url.search, request));
 }
