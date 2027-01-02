@@ -6,10 +6,11 @@ import sharp from 'sharp';
 import type { PrismaClient } from '@prisma/expoos-client';
 import { createApiKey, revokeApiKey } from '@/features/api/keys';
 import type { Operation } from '@/features/api/define';
-import { keyedGroups, matchRoutes } from '@/features/api/registry';
+import { findDocs, keyedGroups, matchRoutes } from '@/features/api/registry';
 import { handleApi } from '@/features/api/router';
 import { allScopes, requestsPerMinute } from '@/features/api/scopes';
 import { appOrigin } from '@/features/auth/config';
+import { catalogue as publicTickets } from '@/features/tickets/public';
 import { changeMembership } from '@/features/workspace/members';
 import { organizationId } from '@/features/workspace/model';
 import { withPrisma } from '@/server/db/prisma';
@@ -484,6 +485,133 @@ function form(fields: Record<string, string | File>) {
       })
     );
     assert.ok(agreement.id);
+
+    const shop = { eventId };
+    const category = await call('ticket-types/create-ticket-category', {
+      params: shop,
+      body: { name: 'Visitors' }
+    });
+    const spare = await call('ticket-types/create-ticket-category', {
+      params: shop,
+      body: { name: 'Trade' }
+    });
+    await call('ticket-types/update-ticket-category', {
+      params: { eventId, categoryId: spare.id },
+      body: { name: 'Trade visitors' }
+    });
+    await call('ticket-types/reorder-ticket-categories', {
+      params: shop,
+      body: { ids: [spare.id, category.id] }
+    });
+    await call('ticket-types/list-ticket-categories', { params: shop });
+    await call('ticket-types/set-ticket-capacity', { params: shop, body: { capacity: 100 } });
+    const draft = {
+      requestId: uuid(),
+      name: 'Visitor pass',
+      inventory: 10,
+      categoryId: category.id
+    };
+    const pass = await call('ticket-types/create-ticket-type', { params: shop, body: draft });
+    assert.equal(pass.control, 'DRAFT');
+    const passPath = { eventId, ticketTypeId: pass.id };
+    const bigger = await call('ticket-types/update-ticket-type', {
+      params: passPath,
+      body: { revision: pass.revision, inventory: 20 }
+    });
+    assert.equal(bigger.name, 'Visitor pass');
+    assert.equal(bigger.inventory, 20);
+    let onSale = await call('ticket-types/open-ticket-type', {
+      params: passPath,
+      body: { revision: bigger.revision }
+    });
+    onSale = await call('ticket-types/pause-ticket-type', {
+      params: passPath,
+      body: { revision: onSale.revision }
+    });
+    onSale = await call('ticket-types/open-ticket-type', {
+      params: passPath,
+      body: { revision: onSale.revision }
+    });
+
+    const holder = async (firstName: string) =>
+      (
+        await call('registrations/create-registration', {
+          params: shop,
+          body: { firstName, email: firstName.toLowerCase() + '@example.test' }
+        })
+      ).id as string;
+    const pat = await holder('Pat');
+    const issue = { requestId: uuid(), ticketTypeId: pass.id, registrationId: pat };
+    const ticket = await call('tickets/issue-ticket', { params: shop, body: issue });
+    assert.equal(ticket.status, 'issued');
+    const held = await call('tickets/list-tickets', { params: shop });
+    assert.equal(held.items[0].attendeeName, 'Pat');
+    await call('tickets/void-ticket', { params: { eventId, ticketId: ticket.id } });
+
+    const speaker = await call('ticket-types/create-ticket-type', {
+      params: shop,
+      body: {
+        requestId: uuid(),
+        name: 'Speaker pass',
+        inventory: 10,
+        visibility: 'INVITE_ONLY',
+        approvalRequired: true,
+        control: 'OPEN'
+      }
+    });
+    const speakerPath = { eventId, ticketTypeId: speaker.id };
+    const invite = await call('ticket-types/create-ticket-credential', {
+      params: speakerPath,
+      body: { registrationId: pat }
+    });
+    const replaced = await call('ticket-types/rotate-ticket-credential', {
+      params: { ...speakerPath, credentialId: invite.id }
+    });
+    const waiting = await call('tickets/issue-ticket', {
+      params: shop,
+      body: {
+        requestId: uuid(),
+        ticketTypeId: speaker.id,
+        registrationId: pat,
+        token: replaced.secret
+      }
+    });
+    assert.equal(waiting.status, 'pending');
+    assert.equal(waiting.code, null);
+    await call('tickets/list-ticket-requests', { params: shop });
+    const approved = await call('tickets/approve-ticket-request', {
+      params: { eventId, ticketRequestId: waiting.id }
+    });
+    assert.equal(approved.status, 'issued');
+    const asked = await call('tickets/issue-ticket', {
+      params: shop,
+      body: { requestId: uuid(), ticketTypeId: speaker.id, registrationId: await holder('Max') }
+    });
+    await call('tickets/decline-ticket-request', {
+      params: { eventId, ticketRequestId: asked.id },
+      body: { reason: 'Full' }
+    });
+    await call('ticket-types/list-ticket-types', { params: shop });
+    await call('ticket-types/revoke-ticket-credential', {
+      params: { ...speakerPath, credentialId: replaced.id }
+    });
+
+    const { slug } = await call('events/get-event', { params: shop });
+    differences.push(
+      ...drift(
+        findDocs('public-website', 'list-public-tickets')!.operation.response,
+        await publicTickets(slug),
+        'public-website/list-public-tickets'
+      )
+    );
+    await call('ticket-types/archive-ticket-type', {
+      params: passPath,
+      body: { revision: onSale.revision }
+    });
+    await call('ticket-types/delete-ticket-category', {
+      params: { eventId, categoryId: spare.id }
+    });
+
     await call('team/remove-member', { params: { memberId: staff }, query: { revision: '1' } });
     const activity = await call('activity/list-activity');
     assert.ok(
@@ -672,11 +800,43 @@ function form(fields: Record<string, string | File>) {
     );
     const evidence = (await json('/events/' + b + '/deliverables')).items[0].attachments[0].id;
     const seat = (await json('/events/' + b + '/registrations')).items[0].id;
+    const shopB = '/events/' + b;
+    const category = (await post(shopB + '/ticket-categories', { name: 'Hidden category' })).body;
+    const kind = async (name: string, extra: object) =>
+      (
+        await post(shopB + '/ticket-types', {
+          requestId: uuid(),
+          name,
+          inventory: 10,
+          control: 'OPEN',
+          ...extra
+        })
+      ).body.id as string;
+    const open = await kind('Hidden pass', {});
+    const checked = await kind('Hidden speaker', { approvalRequired: true, visibility: 'HIDDEN' });
+    const secret = (await post(shopB + '/ticket-types/' + checked + '/credentials', {})).body;
+    const sold = (
+      await post(shopB + '/tickets', {
+        requestId: uuid(),
+        ticketTypeId: open,
+        registrationId: seat
+      })
+    ).body;
+    assert.equal(sold.status, 'issued', JSON.stringify(sold));
+    const waiting = (
+      await post(shopB + '/tickets', {
+        requestId: uuid(),
+        ticketTypeId: checked,
+        firstName: 'Hiddenwaiting',
+        email: 'waiting@example.test'
+      })
+    ).body;
+    assert.equal(waiting.status, 'pending', JSON.stringify(waiting));
 
     const { key: full } = await makeKey('owner', {
       allEvents: false,
       eventIds: [a],
-      scopes: ['companies', 'sponsorship', 'sales', 'deliverables', 'attendees'].map(
+      scopes: ['companies', 'sponsorship', 'sales', 'deliverables', 'attendees', 'tickets'].map(
         (resource) => resource + ':write'
       )
     });
@@ -708,7 +868,20 @@ function form(fields: Record<string, string | File>) {
       ['POST', work + '/submit', rev],
       ['POST', work + '/files', form({ file: pdf(), requestId: uuid(), revision: '0' })],
       ['GET', mine + '/deliverable-files/' + evidence],
-      ['POST', mine + '/registrations/' + seat + '/cancel']
+      ['POST', mine + '/registrations/' + seat + '/cancel'],
+      ['PATCH', mine + '/ticket-types/' + open, rev],
+      ['POST', mine + '/ticket-types/' + open + '/open', rev],
+      ['POST', mine + '/ticket-types/' + open + '/pause', rev],
+      ['POST', mine + '/ticket-types/' + open + '/archive', rev],
+      ['POST', mine + '/ticket-types/' + checked + '/credentials', {}],
+      ['POST', mine + '/ticket-types/' + checked + '/credentials/' + secret.id + '/rotate'],
+      ['POST', mine + '/ticket-types/' + checked + '/credentials/' + secret.id + '/revoke'],
+      ['PATCH', mine + '/ticket-categories/' + category.id, { name: 'x' }],
+      ['DELETE', mine + '/ticket-categories/' + category.id],
+      ['POST', mine + '/tickets', { requestId: uuid(), ticketTypeId: open, registrationId: seat }],
+      ['POST', mine + '/tickets/' + sold.id + '/void'],
+      ['POST', mine + '/ticket-requests/' + waiting.id + '/approve'],
+      ['POST', mine + '/ticket-requests/' + waiting.id + '/decline', { reason: 'x' }]
     ];
     const answered: string[] = [];
     for (const [method, path, body] of probes) {
@@ -724,11 +897,76 @@ function form(fields: Record<string, string | File>) {
         answered.push(`${method} ${path.slice(mine.length)} ${response.status} ${text}`);
     }
     assert.deepEqual(answered, []);
-    for (const path of ['/deals', '/deliverables', '/packages', '/companies', '/registrations']) {
+    for (const path of [
+      '/deals',
+      '/deliverables',
+      '/packages',
+      '/companies',
+      '/registrations',
+      '/ticket-types',
+      '/ticket-categories',
+      '/tickets',
+      '/ticket-requests'
+    ]) {
       const response = await send(full, 'GET', mine + path);
       assert.equal(response.status, 200, path);
       assert.ok(!(await response.text()).includes('Hidden'), path);
     }
+
+    // An event key sells to its own registrations, and sees the names captured for this event.
+    const pass = (
+      await post(
+        mine + '/ticket-types',
+        {
+          requestId: uuid(),
+          name: 'Pass',
+          inventory: 10,
+          control: 'OPEN'
+        },
+        full
+      )
+    ).body.id;
+    const own = (await (await send(full, 'GET', mine + '/registrations?q=known')).json()).items[0];
+    const order = { requestId: uuid(), ticketTypeId: pass };
+    for (const person of [
+      { firstName: 'Probe', email: 'hidden@rival.example' },
+      { attendeeId: known.id }
+    ])
+      assert.equal(await status('POST', mine + '/tickets', { ...order, ...person }, full), 403);
+    const bought = await post(mine + '/tickets', { ...order, registrationId: own.id }, full);
+    assert.equal(bought.status, 201, JSON.stringify(bought.body));
+    const holders = await (await send(full, 'GET', mine + '/tickets')).text();
+    assert.ok(holders.includes('"attendeeName":"Form"'), holders);
+    assert.ok(!holders.includes('Hidden') && !holders.includes(known.id));
+
+    // A personal invitation made in the dashboard or by a wider key names nobody to an event key.
+    const guest = await post(mine + '/ticket-types', {
+      requestId: uuid(),
+      name: 'Guest',
+      inventory: 5,
+      visibility: 'INVITE_ONLY',
+      control: 'OPEN'
+    });
+    const invited = await post(mine + '/ticket-types/' + guest.body.id + '/credentials', {
+      attendeeId: known.id
+    });
+    assert.equal(invited.status, 201, JSON.stringify(invited.body));
+    const types = await (await send(full, 'GET', mine + '/ticket-types')).text();
+    assert.ok(types.includes(invited.body.id) && !types.includes('Hidden'));
+
+    // Ticket holders are attendees, so selling also needs that permission.
+    const { key: shopkeeper } = await makeKey('owner', { scopes: ['tickets:write'] });
+    assert.equal(await status('GET', mine + '/ticket-types', undefined, shopkeeper), 200);
+    assert.equal(await status('GET', mine + '/tickets', undefined, shopkeeper), 403);
+    const another = { ...order, requestId: uuid(), registrationId: own.id };
+    assert.equal(await status('POST', mine + '/tickets', another, shopkeeper), 403);
+    const credential = mine + '/ticket-types/' + guest.body.id + '/credentials/' + invited.body.id;
+    assert.equal(await status('POST', credential + '/rotate', undefined, shopkeeper), 403);
+    assert.equal(await status('POST', credential + '/revoke', undefined, shopkeeper), 403);
+    const hiddenInvites = await (await send(shopkeeper, 'GET', mine + '/ticket-types')).text();
+    assert.ok(!hiddenInvites.includes(invited.body.id));
+    const { key: registrar } = await makeKey('owner', { scopes: ['attendees:write'] });
+    assert.equal(await status('POST', mine + '/tickets', another, registrar), 403);
 
     // Sales permission alone cannot reserve sponsorship stock.
     const { key: seller } = await makeKey('owner', { scopes: ['sales:write'] });

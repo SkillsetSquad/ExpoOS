@@ -3,6 +3,7 @@
 export const resources = {
   organization: { label: 'Organization', write: true, allEventsOnly: false },
   events: { label: 'Events', write: true, allEventsOnly: false },
+  tickets: { label: 'Tickets', write: true, allEventsOnly: false },
   companies: { label: 'Companies', write: true, allEventsOnly: false },
   sponsorship: { label: 'Sponsorship', write: true, allEventsOnly: false },
   sales: { label: 'Sales CRM', write: true, allEventsOnly: false },

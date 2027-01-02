@@ -7,6 +7,8 @@ export type ApiPrincipal = {
   name: string;
   /** Whether it may confirm or release sponsorship packages. */
   agreements: boolean;
+  /** Whether it may handle ticket holders, who are attendees. */
+  attendees: boolean;
 };
 
 const store = new AsyncLocalStorage<ApiPrincipal>();

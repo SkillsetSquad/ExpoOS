@@ -706,23 +706,22 @@ const newIssue = (ticketId: string, person: string) => ({
         timezone: 'Asia/Kolkata'
       });
       assert.ok('secret' in original);
+      const secret = String(original.secret);
       const credential = await db.ticketCredential.findFirstOrThrow({
         where: { ticketId: inviteType }
       });
       assert.equal(credential.expiresAt?.toISOString(), '2098-03-01T12:30:00.000Z');
       await db.$transaction(async (tx) => {
-        assert.ok(
-          await verifyCredential(tx, event.id, original.secret, new Date('2098-03-01T12:29:59Z'))
-        );
+        assert.ok(await verifyCredential(tx, event.id, secret, new Date('2098-03-01T12:29:59Z')));
         assert.equal(
-          await verifyCredential(tx, event.id, original.secret, new Date('2098-03-01T12:30:00Z')),
+          await verifyCredential(tx, event.id, secret, new Date('2098-03-01T12:30:00Z')),
           null
         );
       });
       await updateTickets('owner', event.id, 'issue', {
         ticketId: inviteType,
         attendeeId: drop.id,
-        token: original.secret,
+        token: secret,
         complimentary: false,
         requestId: randomUUID()
       });

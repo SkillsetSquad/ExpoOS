@@ -2,6 +2,7 @@ import 'server-only';
 import { active, missing } from '@/features/attendees/common';
 import { activeMembership, audit, type Transaction } from '@/features/workspace/data';
 import { managesWorkspace, organizationId } from '@/features/workspace/model';
+import { apiPrincipal } from '@/server/api-principal';
 import { OperationError } from '@/server/entrypoint-policy';
 
 export async function ticketAccess(tx: Transaction, userId: string, eventId: string) {
@@ -11,9 +12,11 @@ export async function ticketAccess(tx: Transaction, userId: string, eventId: str
   if (!event) return missing();
   const directory = managesWorkspace(member.role);
   const canConfigure = directory || event.managerId === member.id;
-  const canIssue =
-    directory ||
-    member.grants.some((grant) => grant.eventId === eventId && grant.permission === 'ATTENDEES');
+  const key = apiPrincipal(userId);
+  const canIssue = key
+    ? key.attendees
+    : directory ||
+      member.grants.some((grant) => grant.eventId === eventId && grant.permission === 'ATTENDEES');
   if (!canConfigure && !canIssue) return missing();
   return { tx, event, directory, canConfigure, canIssue, actor: member.user };
 }
@@ -31,6 +34,15 @@ export function attendeeScope(ctx: TicketContext) {
       ? { registrations: { some: { eventId: ctx.event.id, cancelledAt: null } } }
       : {})
   };
+}
+
+/** The person holding an active registration for this event. */
+export async function registrationAttendee({ tx, event }: TicketContext, id: string) {
+  const row = await tx.attendeeRegistration.findFirst({
+    where: { id, eventId: event.id, cancelledAt: null, attendee: active },
+    select: { attendeeId: true }
+  });
+  return row?.attendeeId ?? missing();
 }
 
 export function ticketAudit(

@@ -13,7 +13,13 @@ import {
 } from '@/features/attendees/common';
 import { register } from '@/features/attendees/registrations';
 import { input, recordId } from '@/features/workspace/validation';
-import { attendeeScope, requireTicketPermission, ticketAudit, type TicketContext } from './access';
+import {
+  attendeeScope,
+  registrationAttendee,
+  requireTicketPermission,
+  ticketAudit,
+  type TicketContext
+} from './access';
 import { availability } from './availability';
 import { issuedCount, registrationCount } from './capacity';
 import { findTicket, requestKey, ticketForm } from './catalogue';
@@ -24,6 +30,7 @@ type IssueInput = z.infer<typeof issueInput>;
 const issueInput = z.object({
   ticketId: recordId,
   attendeeId: recordId.optional(),
+  registrationId: recordId.optional(),
   firstName: z.string().optional(),
   lastName: z.string().optional(),
   email: z.string().optional(),
@@ -101,6 +108,10 @@ export async function issueTicket(ctx: TicketContext, body: unknown) {
   requireTicketPermission(ctx.canIssue);
   const { tx, event, actor } = ctx;
   const data = input(issueInput, body);
+  if (data.registrationId) {
+    if (data.attendeeId) invalid('Send attendeeId or registrationId, not both.');
+    data.attendeeId = await registrationAttendee(ctx, data.registrationId);
+  }
   const previous = await tx.ticketIssuance.findUnique({
     where: { eventId_requestId: { eventId: event.id, requestId: data.requestId } },
     include: { attendee: { select: { emailKey: true } } }
@@ -113,8 +124,9 @@ export async function issueTicket(ctx: TicketContext, body: unknown) {
         : previous.attendee.emailKey !== emailKey(data.email ?? ''))
     )
       conflict('This request ID was already used. Open a fresh issuance form.');
-    if (previous.state === 'PENDING') return { status: 'pending' };
-    if (previous.state === 'ISSUED') return { status: 'issued', code: previous.code };
+    if (previous.state === 'PENDING') return { id: previous.id, status: 'pending' };
+    if (previous.state === 'ISSUED')
+      return { id: previous.id, status: 'issued', code: previous.code };
     conflict('This request is closed. Open a fresh issuance form.');
   }
 
@@ -165,7 +177,9 @@ export async function issueTicket(ctx: TicketContext, body: unknown) {
     stored.id,
     ticket.name
   );
-  return pending ? { status: 'pending' } : { status: 'issued', code: stored.code };
+  return pending
+    ? { id: stored.id, status: 'pending' }
+    : { id: stored.id, status: 'issued', code: stored.code };
 }
 
 async function closeRequest(

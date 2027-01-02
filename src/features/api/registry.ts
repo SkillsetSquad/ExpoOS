@@ -11,12 +11,15 @@ import { registrationGroup } from './operations/registrations';
 import { salesGroup } from './operations/sales';
 import { agreementGroup, packageGroup } from './operations/sponsorship';
 import { teamGroup } from './operations/team';
+import { ticketGroup, ticketTypeGroup } from './operations/tickets';
 
 /** Every endpoint that needs a key. Routing, the docs pages and openapi.json all read this. */
 export const keyedGroups: Group[] = [
   keyGroup,
   organizationGroup,
   eventGroup,
+  ticketTypeGroup,
+  ticketGroup,
   registrationGroup,
   attendeeGroup,
   companyGroup,

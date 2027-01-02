@@ -114,6 +114,11 @@ export const sample = {
   member: 'cm5mem0000000000000000001',
   invitation: 'cm5inv0000000000000000001',
   payment: 'cm5pay0000000000000000001',
+  ticketType: 'cm5tty0000000000000000001',
+  category: 'cm5cat0000000000000000001',
+  credential: 'cm5crd0000000000000000001',
+  ticket: 'cm5tkt0000000000000000001',
+  ticketRequest: 'cm5trq0000000000000000001',
   interaction: 'cm5int0000000000000000001',
   requestId: '3f1c9a4e-5b7d-4e2a-9c61-8a0d2f4b6e10',
   time: '2027-01-15T09:30:00.000Z'

@@ -114,7 +114,8 @@ async function dispatch(request: Request, key: ApiKeyPrincipal) {
         {
           actorId: key.actorId,
           name: 'API key · ' + key.name,
-          agreements: grants(key.scopes, 'sponsorship', 'write')
+          agreements: grants(key.scopes, 'sponsorship', 'write'),
+          attendees: grants(key.scopes, 'attendees', operation.access)
         },
         () => operation.run({ key, userId: key.actorId, params, query, body: checked as never })
       );

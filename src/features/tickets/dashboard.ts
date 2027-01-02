@@ -124,7 +124,14 @@ async function people(ctx: TicketContext, query: unknown) {
   };
 }
 
-export function ticketList(userId: string, eventId: string, query: unknown, pageSize = 25) {
+export function ticketList(
+  userId: string,
+  eventId: string,
+  query: unknown,
+  pageSize = 25,
+  /** Name holders as captured for this event, not from the shared profile. */
+  eventOnly = false
+) {
   return workspaceSnapshot(async (tx) => {
     const ctx = await ticketAccess(tx, userId, eventId);
     requireTicketPermission(ctx.canIssue);
@@ -155,6 +162,9 @@ export function ticketList(userId: string, eventId: string, query: unknown, page
       code: true,
       reason: true,
       snapshot: true,
+      ticketId: true,
+      registrationId: true,
+      registration: { select: { snapshot: true } },
       ticket: { select: { name: true, pricing: true } },
       attendee: { select: { firstName: true, lastName: true } }
     } as const;
@@ -180,6 +190,11 @@ export function ticketList(userId: string, eventId: string, query: unknown, page
           })
         : [];
     const rows = [...pending, ...rest];
+    const holder = (row: (typeof rows)[number]) => {
+      if (!eventOnly) return name(row.attendee);
+      const captured = row.registration?.snapshot as { firstName: string; lastName: string } | null;
+      return captured ? name(captured) : null;
+    };
     return {
       page,
       total,
@@ -187,15 +202,19 @@ export function ticketList(userId: string, eventId: string, query: unknown, page
         kind === 'issuances'
           ? {
               id: row.id,
+              ticketTypeId: row.ticketId,
+              registrationId: row.registrationId,
               ticketName: (row.snapshot as { name?: string } | null)?.name ?? row.ticket.name,
-              attendeeName: name(row.attendee),
+              attendeeName: holder(row),
               code: row.code ?? ''
             }
           : {
               id: row.id,
+              ticketTypeId: row.ticketId,
+              registrationId: row.registrationId,
               ticketName: row.ticket.name,
               pricing: row.ticket.pricing,
-              attendeeName: name(row.attendee),
+              attendeeName: holder(row),
               status: row.state.toLowerCase(),
               reason: row.reason
             }

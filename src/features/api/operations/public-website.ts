@@ -1,5 +1,5 @@
 import 'server-only';
-import type { Group, Operation } from '../define';
+import { sample, type Group, type Operation } from '../define';
 
 const notRouted = async () => {
   throw new Error('Served by /api/public, not by the keyed API.');
@@ -31,6 +31,43 @@ const operations: Operation[] = [
       currency: 'USD',
       logoUrl: 'https://expo.example.com/api/public/events/funded-expo-2027/logo',
       bannerUrl: null
+    }
+  },
+  {
+    ...shared,
+    id: 'list-public-tickets',
+    title: 'List public tickets',
+    path: '/api/public/events/{slug}/tickets',
+    summary: 'Returns the tickets on public sale for a published or live event.',
+    notes: [
+      'No key. Safe to call from a browser on any site.',
+      'Only ticket types with public visibility that are open or paused are listed.'
+    ],
+    response: {
+      name: 'Funded Expo 2027',
+      timezone: 'Asia/Dubai',
+      items: [
+        {
+          id: sample.ticketType,
+          name: 'Visitor pass',
+          description: 'Entry to the exhibition floor.',
+          colour: '#0b686e',
+          pricing: 'PAID',
+          currency: 'USD',
+          price: '50',
+          taxMode: 'EXCLUSIVE',
+          taxLabel: 'VAT',
+          taxRate: '5',
+          status: 'AVAILABLE',
+          category: 'Visitors',
+          benefits: 'Both days.',
+          terms: '',
+          cancellationPolicy: '',
+          validFrom: '2027-03-12',
+          validThrough: '2027-03-13',
+          salesStart: sample.time
+        }
+      ]
     }
   },
   {

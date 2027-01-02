@@ -6,7 +6,13 @@ import { appOrigin } from '@/features/auth/config';
 import { conflict, invalid, missing } from '@/features/attendees/common';
 import type { Transaction } from '@/features/workspace/data';
 import { input, recordId } from '@/features/workspace/validation';
-import { attendeeScope, requireTicketPermission, ticketAudit, type TicketContext } from './access';
+import {
+  attendeeScope,
+  registrationAttendee,
+  requireTicketPermission,
+  ticketAudit,
+  type TicketContext
+} from './access';
 import { findTicket, resolveWallTime, ticketWallTime } from './catalogue';
 
 type Restricted = Extract<TicketVisibility, 'HIDDEN' | 'INVITE_ONLY' | 'ACCESS_CODE'>;
@@ -62,8 +68,10 @@ export async function mutateCredential(ctx: TicketContext, operation: string, bo
   const { tx, event } = ctx;
   const now = new Date();
   if (operation === 'revoke') {
-    const { id } = input(z.object({ id: recordId }), body);
-    const row = await tx.ticketCredential.findFirst({ where: { id, eventId: event.id } });
+    const { id, ticketId } = input(z.object({ id: recordId, ticketId: recordId.optional() }), body);
+    const row = await tx.ticketCredential.findFirst({
+      where: { id, ticketId, eventId: event.id }
+    });
     if (!row) return missing();
     if (row.attendeeId) requireTicketPermission(ctx.canIssue);
     if (!row.revokedAt) {
@@ -80,6 +88,7 @@ export async function mutateCredential(ctx: TicketContext, operation: string, bo
     z.object({
       ticketId: recordId,
       attendeeId: recordId.optional(),
+      registrationId: recordId.optional(),
       expiresAt: ticketWallTime.optional(),
       timezone: z.string().optional(),
       rotateId: recordId.optional()
@@ -99,8 +108,10 @@ export async function mutateCredential(ctx: TicketContext, operation: string, bo
   if (data.rotateId && !previous) conflict('The credential changed. Reload before rotating.');
   if (previous?.attendeeId) requireTicketPermission(ctx.canIssue);
   if (type.visibility === 'INVITE_ONLY') requireTicketPermission(ctx.canIssue);
-  const attendeeId =
-    type.visibility === 'INVITE_ONLY' ? (data.attendeeId ?? previous?.attendeeId) : null;
+  const chosen = data.registrationId
+    ? await registrationAttendee(ctx, data.registrationId)
+    : data.attendeeId;
+  const attendeeId = type.visibility === 'INVITE_ONLY' ? (chosen ?? previous?.attendeeId) : null;
   if (
     type.visibility === 'INVITE_ONLY' &&
     (!attendeeId ||
@@ -146,6 +157,7 @@ export async function mutateCredential(ctx: TicketContext, operation: string, bo
   );
   const value = id + '.' + secret;
   return {
+    id,
     secret:
       type.visibility === 'ACCESS_CODE'
         ? value
