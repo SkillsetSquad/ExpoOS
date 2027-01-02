@@ -23,7 +23,7 @@ import {
   type TicketContext
 } from './access';
 import { OperationError } from '@/server/entrypoint-policy';
-import { claimTicket, lockCapacity } from './capacity';
+import { capacityNow, claimTicket, lockCapacity } from './capacity';
 import { findTicket, requestKey, ticketForm } from './catalogue';
 import { verifyCredential } from './credentials';
 
@@ -178,7 +178,7 @@ export async function issueTicket(ctx: TicketContext, body: unknown) {
   });
   if (occupied)
     conflict('This attendee already has an active ticket or approval request for the event.');
-  const now = new Date();
+  const now = await capacityNow(tx);
   let credentialId: string | undefined;
   if (data.token) {
     const invite = await verifyCredential(tx, event.id, data.token, now);
@@ -253,7 +253,7 @@ export async function decideTicket(ctx: TicketContext, body: unknown) {
     if (!data.reason) invalid('Enter a reason for declining the request.');
     return closeRequest(ctx, row, 'DECLINED', data.reason);
   }
-  const now = new Date();
+  const now = await capacityNow(tx);
   if (
     row.attendee.mergedIntoId ||
     (row.credentialId &&
@@ -302,4 +302,66 @@ export async function voidTicket(ctx: TicketContext, body: unknown) {
   });
   await ticketAudit(ctx, 'Voided ticket', id);
   return { id };
+}
+
+/** Replaces a free ticket on the same registration. Both stock changes commit together. */
+export async function exchangeTicket(ctx: TicketContext, body: unknown) {
+  requireTicketPermission(ctx.canIssue);
+  const { tx, event, actor } = ctx;
+  const data = input(
+    z.strictObject({
+      id: recordId,
+      ticketId: recordId,
+      requestId: requestKey,
+      reason: z.string().trim().min(1).max(300)
+    }),
+    body
+  );
+  const key = { eventId: event.id, operation: 'exchange-ticket', requestId: data.requestId };
+  const fingerprint = JSON.stringify(data);
+  const receipt = await tx.capacityReceipt.findUnique({
+    where: { eventId_operation_requestId: key }
+  });
+  if (receipt) {
+    if (receipt.input !== fingerprint) conflict('This request ID was already used.');
+    return receipt.result as { id: string; status: 'issued'; code: string };
+  }
+  const source = await tx.ticketIssuance.findFirst({
+    where: { id: data.id, eventId: event.id },
+    include: { ticket: true, attendee: true, registration: true }
+  });
+  if (!source) return missing();
+  const pricing =
+    (source.snapshot as { pricing?: string } | null)?.pricing ?? source.ticket.pricing;
+  if (source.state !== 'ISSUED' || !source.registration || source.registration.cancelledAt)
+    return conflict('Only an issued ticket for an active registration can be exchanged.');
+  if (pricing !== 'FREE' || source.paymentReference)
+    return conflict('Only free tickets can be exchanged here.');
+  const target = await findTicket(ctx, data.ticketId);
+  if (
+    target.id === source.ticketId ||
+    target.pricing !== 'FREE' ||
+    target.approvalRequired ||
+    target.visibility === 'INVITE_ONLY'
+  )
+    return invalid(
+      'Choose a different free ticket that does not require approval or an invitation.'
+    );
+  const now = await capacityNow(tx);
+  const { registration, state } = await checkIssuance(ctx, target, source.attendee, now);
+  if (state.status !== 'AVAILABLE') return conflict(state.reason + '.');
+  if (registration?.id !== source.registration.id) return conflict('The registration changed.');
+  await tx.ticketIssuance.update({
+    where: { id: source.id },
+    data: { state: 'VOIDED', reason: data.reason, decidedAt: now }
+  });
+  const issued = await createIssuance(tx, actor, event, target, source.attendee, {
+    requestId: 'exchange-' + data.requestId,
+    complimentary: false,
+    registration
+  });
+  const result = { id: issued.id, status: 'issued' as const, code: issued.code! };
+  await ticketAudit(ctx, 'Exchanged ticket: ' + data.reason, source.id, target.name);
+  await tx.capacityReceipt.create({ data: { ...key, input: fingerprint, result } });
+  return result;
 }

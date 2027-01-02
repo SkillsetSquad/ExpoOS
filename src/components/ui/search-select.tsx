@@ -17,6 +17,7 @@ type Props = {
   disabled?: boolean;
   className?: string;
   searchLabel: string;
+  portalContainer?: Combobox.Portal.Props['container'];
   /** Forwarded to the trigger button so a <label htmlFor> can target it. */
   id?: string;
   /** Called with the raw search string as the user types; enables server-side
@@ -36,6 +37,7 @@ function SearchSelect({
   onValueChange,
   className,
   searchLabel,
+  portalContainer,
   id,
   onSearchChange,
   placeholder,
@@ -71,7 +73,7 @@ function SearchSelect({
           </span>
           <IconSelector className='text-muted-foreground size-4 shrink-0' aria-hidden />
         </Combobox.Trigger>
-        <Combobox.Portal>
+        <Combobox.Portal container={portalContainer}>
           <Combobox.Positioner className='isolate z-50 outline-none' sideOffset={4} align='start'>
             <Combobox.Popup
               className={cn(popupClass, 'w-(--anchor-width) max-w-(--available-width) min-w-64')}

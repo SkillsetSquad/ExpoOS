@@ -15,7 +15,14 @@ import {
 import { panelClass } from '@/features/workspace/components/form-styles';
 import { Field } from '@/features/workspace/components/forms';
 import { formatDate } from '@/lib/calendar';
-import { ticketRequest, type Allocation, type CapacityView, type TicketDashboard } from './api';
+import {
+  ticketRequest,
+  type Allocation,
+  type CapacityMovement,
+  type CapacityView,
+  type TicketDashboard,
+  type WaitlistRow
+} from './api';
 import { Checkbox, ErrorText, message } from './ui-shared';
 
 const countingOptions = [
@@ -308,6 +315,96 @@ function AllocationSheet({
 
 type Open = { kind: 'limits' } | { kind: 'allocation'; allocation?: Allocation } | null;
 
+const timeIn = (timeZone: string, instant: string) =>
+  new Intl.DateTimeFormat('en-GB', { dateStyle: 'short', timeStyle: 'short', timeZone }).format(
+    new Date(instant)
+  );
+
+type MovementPage = { items: CapacityMovement[]; nextCursor: string | null };
+/** How many movements the dashboard sends with the event. */
+const movementPage = 20;
+
+function MovementHistory({
+  eventId,
+  timezone,
+  latest
+}: {
+  eventId: string;
+  timezone: string;
+  latest: CapacityMovement[];
+}) {
+  const [older, setOlder] = useState<MovementPage>({
+    items: [],
+    nextCursor: latest.length === movementPage ? latest[latest.length - 1].id : null
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function loadOlder() {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await ticketRequest<MovementPage>(
+        eventId,
+        'movements?cursor=' + older.nextCursor
+      );
+      setOlder((loaded) => ({
+        items: [...loaded.items, ...result.items],
+        nextCursor: result.nextCursor
+      }));
+    } catch (err) {
+      setError(message(err, 'Could not load older movements.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <details className='space-y-2 border-t pt-2'>
+      <summary className='flex min-h-11 cursor-pointer items-center text-base font-semibold'>
+        Capacity movements
+      </summary>
+      <div className='overflow-x-auto'>
+        <table className='min-w-full text-left text-sm'>
+          <thead>
+            <tr className='text-muted-foreground'>
+              <th className='py-2 pr-3'>Activity</th>
+              <th className='pr-3'>Scope</th>
+              <th className='pr-3'>Reserved</th>
+              <th className='pr-3'>Committed</th>
+              <th className='pr-3'>Retained</th>
+            </tr>
+          </thead>
+          <tbody className='divide-y'>
+            {[...latest, ...older.items].map((row) => (
+              <tr key={row.id}>
+                <td className='py-2 pr-3'>
+                  <span className='block font-medium first-letter:uppercase'>
+                    {row.reason.toLowerCase().replaceAll('_', ' ')}
+                  </span>
+                  <time className='text-muted-foreground text-xs' dateTime={row.createdAt}>
+                    {timeIn(timezone, row.createdAt)}
+                  </time>
+                </td>
+                <td className='pr-3'>{row.scope}</td>
+                <td className='tabular-nums'>{row.heldDelta}</td>
+                <td className='tabular-nums'>{row.committedDelta}</td>
+                <td className='tabular-nums'>{row.retainedDelta}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {older.nextCursor && (
+        <Button variant='outline' disabled={busy} onClick={loadOlder}>
+          Load older
+        </Button>
+      )}
+      <ErrorText>{error}</ErrorText>
+    </details>
+  );
+}
+
 export function CapacityPanel({
   data,
   inventory,
@@ -321,6 +418,11 @@ export function CapacityPanel({
   const [sheet, setSheet] = useState<Open>(null);
   const [removing, setRemoving] = useState<Allocation | null>(null);
   const [releasing, setReleasing] = useState(false);
+  const [waitlistAction, setWaitlistAction] = useState<{
+    row: WaitlistRow;
+    action: 'offer' | 'cancel';
+  } | null>(null);
+  const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -465,6 +567,96 @@ export function CapacityPanel({
             </Button>
           )}
         </div>
+      )}
+      {data.waitlist.length > 0 && (
+        <div className='space-y-2 border-t pt-4'>
+          <h3 className='text-base font-semibold'>Waitlist</h3>
+          <ul className='divide-y text-sm'>
+            {data.waitlist.map((row, index) => (
+              <li key={row.id} className='flex flex-wrap items-center justify-between gap-2 py-2'>
+                <div>
+                  <p>
+                    <span className='font-medium'>
+                      {index + 1}. {row.ticketName}
+                    </span>{' '}
+                    · {row.state.toLowerCase()}
+                  </p>
+                  <p className='text-muted-foreground text-xs'>
+                    Joined{' '}
+                    <time dateTime={row.joinedAt}>{timeIn(event.timezone, row.joinedAt)}</time>
+                  </p>
+                </div>
+                <div className='flex gap-2'>
+                  {row.state === 'WAITING' && (
+                    <Button
+                      variant='outline'
+                      disabled={busy}
+                      onClick={() => {
+                        setReason('');
+                        setWaitlistAction({ row, action: 'offer' });
+                      }}
+                    >
+                      Offer place
+                    </Button>
+                  )}
+                  {['WAITING', 'OFFERED'].includes(row.state) && (
+                    <Button
+                      variant='ghost'
+                      disabled={busy}
+                      onClick={() => {
+                        setReason('');
+                        setWaitlistAction({ row, action: 'cancel' });
+                      }}
+                    >
+                      Cancel entry
+                    </Button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {data.movements.length > 0 && (
+        <MovementHistory
+          // Starts again from the latest page whenever something new happens.
+          key={data.movements[0].id}
+          eventId={event.id}
+          timezone={event.timezone}
+          latest={data.movements}
+        />
+      )}
+      {waitlistAction && (
+        <ConfirmDialog
+          title={
+            waitlistAction.action === 'offer'
+              ? 'Offer a waitlist place?'
+              : 'Cancel this waitlist entry?'
+          }
+          confirmLabel={waitlistAction.action === 'offer' ? 'Offer place' : 'Cancel entry'}
+          confirmDisabled={busy || !reason.trim()}
+          onCancel={() => setWaitlistAction(null)}
+          onConfirm={async () => {
+            const { action, row } = waitlistAction;
+            setWaitlistAction(null);
+            await run(action + '-waitlist', {
+              id: row.id,
+              revision: row.revision,
+              reason,
+              requestId: crypto.randomUUID()
+            });
+          }}
+        >
+          {() => (
+            <Field label='Reason'>
+              <Input
+                value={reason}
+                maxLength={300}
+                onChange={(event) => setReason(event.target.value)}
+              />
+            </Field>
+          )}
+        </ConfirmDialog>
       )}
       <ErrorText>{error}</ErrorText>
 

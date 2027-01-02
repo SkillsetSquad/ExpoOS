@@ -8,7 +8,13 @@ import { input, recordId } from '@/features/workspace/validation';
 import { ticketAudit, type TicketContext } from './access';
 import { currentStock } from './alerts';
 import type { CapacityView } from './api';
-import { eventLimits, keepWithinLimits, releaseKept, takenPlaces } from './capacity';
+import {
+  assertHoldFootprints,
+  eventLimits,
+  keepWithinLimits,
+  releaseKept,
+  takenPlaces
+} from './capacity';
 import { eventDays, tally } from './ledger';
 
 const count = z.number().int().min(0).max(2147483647);
@@ -108,7 +114,10 @@ export async function removeAllocation(ctx: TicketContext, body: unknown) {
   const { id } = input(z.object({ id: recordId }), body);
   const row = await tx.capacityAllocation.findFirst({ where: { id, eventId: event.id } });
   if (!row) return missing();
-  await keepWithinLimits(tx, event.id, () => tx.capacityAllocation.delete({ where: { id } }));
+  await keepWithinLimits(tx, event.id, async () => {
+    await tx.capacityAllocation.delete({ where: { id } });
+    await assertHoldFootprints(tx, event);
+  });
   await ticketAudit(ctx, 'Removed allocation', id, row.name);
   return { id };
 }

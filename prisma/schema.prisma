@@ -188,10 +188,15 @@ model Event {
   lowStockPercent    Int                    @default(10)
   cancellationPolicy CancellationPolicy     @default(RELEASE)
   publicCheckout     Boolean                @default(false)
+  waitlistEnabled    Boolean                @default(false)
   dayCapacities      EventDayCapacity[]
   allocations        CapacityAllocation[]
   ticketHolds        TicketHold[]
   stockAlerts        StockAlert[]
+  inventoryMovements InventoryMovement[]
+  waitlistEntries    WaitlistEntry[]
+  capacityJobs       CapacityJob[]
+  capacityReceipts   CapacityReceipt[]
   revenueTarget      Decimal?               @db.Decimal(18, 3)
   expenseBudget      Decimal?               @db.Decimal(18, 3)
   managerId          String?
@@ -870,7 +875,12 @@ model TicketType {
   @@unique([eventId, requestId])
   @@index([eventId, createdAt, id])
   @@index([categoryId])
+  waitlistEntries WaitlistEntry[]
+  eventHolds      TicketHold[]    @relation("HoldEventTicket")
+  eventWaitlist   WaitlistEntry[] @relation("WaitlistEventTicket")
+
   @@index([allocationId])
+  @@unique([eventId, id])
 }
 
 model TicketCredential {
@@ -938,6 +948,7 @@ enum AllocationCounting {
 enum HoldSource {
   API
   PUBLIC
+  WAITLIST
 }
 
 model EventDayCapacity {
@@ -972,12 +983,17 @@ model TicketHold {
   event       Event           @relation(fields: [eventId], references: [id], onDelete: Cascade)
   ticketId    String
   ticket      TicketType      @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  /// Keeps a hold's ticket type inside its own event.
+  eventTicket TicketType      @relation("HoldEventTicket", fields: [eventId, ticketId], references: [eventId, id], onDelete: Cascade, onUpdate: NoAction, map: "TicketHold_event_ticket_fkey")
   requestId   String
   source      HoldSource
   /// A hash of the visitor's address, to limit how much one visitor can hold.
   clientKey   String?
   expiresAt   DateTime        @db.Timestamptz(3)
   releasedAt  DateTime?       @db.Timestamptz(3)
+  expiredAt   DateTime?       @db.Timestamptz(3)
+  footprint   Json?
+  offer       WaitlistEntry?
   confirmedAt DateTime?       @db.Timestamptz(3)
   issuanceId  String?
   issuance    TicketIssuance? @relation(fields: [issuanceId], references: [id], onDelete: SetNull)
@@ -998,4 +1014,79 @@ model StockAlert {
   createdAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@id([eventId, scope])
+}
+
+model InventoryMovement {
+  id             BigInt   @id @default(autoincrement())
+  eventId        String
+  event          Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  subjectId      String
+  reason         String
+  heldDelta      Int      @default(0)
+  committedDelta Int      @default(0)
+  retainedDelta  Int      @default(0)
+  footprint      Json?
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([eventId, id])
+}
+
+enum WaitlistState {
+  WAITING
+  OFFERED
+  CLAIMED
+  EXPIRED
+  CANCELLED
+}
+
+model WaitlistEntry {
+  id          String        @id @default(cuid())
+  eventId     String
+  event       Event         @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  ticketId    String
+  ticket      TicketType    @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+  /// Keeps an entry's ticket type inside its own event.
+  eventTicket TicketType    @relation("WaitlistEventTicket", fields: [eventId, ticketId], references: [eventId, id], onDelete: Cascade, onUpdate: NoAction, map: "WaitlistEntry_event_ticket_fkey")
+  emailKey    String
+  state       WaitlistState @default(WAITING)
+  revision    Int           @default(0)
+  joinedAt    DateTime      @default(now()) @db.Timestamptz(3)
+  offeredAt   DateTime?     @db.Timestamptz(3)
+  offerHoldId String?       @unique
+  offerHold   TicketHold?   @relation(fields: [offerHoldId], references: [id], onDelete: Restrict)
+  tokenDigest String?       @unique
+
+  @@index([eventId, state, joinedAt, id])
+}
+
+enum CapacityJobKind {
+  STOCK_MAIL
+  WAITLIST_MAIL
+}
+
+model CapacityJob {
+  id         String          @id @default(cuid())
+  eventId    String
+  event      Event           @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  kind       CapacityJobKind
+  payload    Json
+  availableAt DateTime       @default(now()) @db.Timestamptz(3)
+  attempts   Int             @default(0)
+  leaseUntil DateTime?       @db.Timestamptz(3)
+  finishedAt DateTime?       @db.Timestamptz(3)
+  error      String?
+
+  @@index([finishedAt, availableAt])
+}
+
+model CapacityReceipt {
+  eventId   String
+  event     Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  operation String
+  requestId String
+  input     Json
+  result    Json
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@id([eventId, operation, requestId])
 }

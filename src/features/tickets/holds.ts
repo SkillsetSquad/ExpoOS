@@ -21,18 +21,23 @@ import {
   ticketAudit,
   type TicketContext
 } from './access';
-import { activeHolds, claimTicket, lockCapacity } from './capacity';
+import {
+  activeHolds,
+  capacityNow,
+  claimTicket,
+  footprint,
+  holdFootprintMatches,
+  lockCapacity
+} from './capacity';
 import { requestKey } from './catalogue';
 import { createIssuance } from './issue';
 
 const expired = 'This reservation expired. Reserve a place again.';
-/** Unconfirmed holds are kept this long after they lapse, so a late retry still gets an answer. */
-const keepLapsedMs = 7 * 86_400_000;
 
 function status(hold: TicketHold, now: Date) {
   if (hold.confirmedAt) return 'confirmed';
   if (hold.releasedAt) return 'released';
-  return hold.expiresAt > now ? 'reserved' : 'expired';
+  return !hold.expiredAt && hold.expiresAt > now ? 'reserved' : 'expired';
 }
 
 const view = (hold: TicketHold, now: Date) => ({
@@ -51,10 +56,11 @@ export async function createHold(
     requestId: string;
     source: HoldSource;
     clientKey?: string | null;
+    durationMinutes?: number;
   }
 ) {
-  const now = new Date();
   await lockCapacity(tx, eventId);
+  const now = await capacityNow(tx);
   const prior = await tx.ticketHold.findUnique({
     where: { eventId_requestId: { eventId, requestId: data.requestId } }
   });
@@ -70,26 +76,28 @@ export async function createHold(
   if (ticket.approvalRequired) conflict('Tickets that need approval cannot be reserved.');
   const { event, state } = await claimTicket(tx, eventId, ticket, { now });
   if (state.status !== 'AVAILABLE') conflict(state.reason + '.');
-  await tx.ticketHold.deleteMany({
-    where: {
-      eventId,
-      confirmedAt: null,
-      expiresAt: { lt: new Date(now.getTime() - keepLapsedMs) }
-    }
-  });
+  const { durationMinutes, ...fields } = data;
   return tx.ticketHold.create({
     data: {
-      ...data,
+      ...fields,
       eventId,
-      expiresAt: new Date(now.getTime() + event.holdMinutes * 60_000)
+      footprint: footprint(event, ticket),
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + (durationMinutes ?? event.holdMinutes) * 60_000)
     }
   });
 }
 
 export async function releaseHold(tx: Transaction, hold: TicketHold) {
-  if (hold.confirmedAt) conflict('This reservation is already confirmed.');
-  if (hold.releasedAt) return hold;
-  return tx.ticketHold.update({ where: { id: hold.id }, data: { releasedAt: new Date() } });
+  await lockCapacity(tx, hold.eventId);
+  const now = await capacityNow(tx);
+  const current = await tx.ticketHold.findUniqueOrThrow({ where: { id: hold.id } });
+  if (current.confirmedAt) conflict('This reservation is already confirmed.');
+  if (current.releasedAt || current.expiredAt) return current;
+  return tx.ticketHold.update({
+    where: { id: current.id },
+    data: current.expiresAt <= now ? { expiredAt: now } : { releasedAt: now }
+  });
 }
 
 /**
@@ -108,10 +116,18 @@ export async function confirmHold(
     source?: string;
   }
 ) {
-  const now = new Date();
-  if (status(hold, now) !== 'reserved') conflict(expired);
   const { eventId } = hold;
-  await lockCapacity(tx, eventId);
+  const lockedEvent = await lockCapacity(tx, eventId);
+  const now = await capacityNow(tx);
+  hold = await tx.ticketHold.findUniqueOrThrow({ where: { id: hold.id } });
+  if (status(hold, now) !== 'reserved') conflict(expired);
+  const offer =
+    hold.source === 'WAITLIST'
+      ? await tx.waitlistEntry.findFirst({
+          where: { eventId, offerHoldId: hold.id, state: 'OFFERED', emailKey: attendee.emailKey }
+        })
+      : null;
+  if (hold.source === 'WAITLIST' && !offer) conflict('This waitlist offer is no longer available.');
   const occupied = await tx.ticketIssuance.findFirst({
     where: { eventId, attendeeId: attendee.id, state: { in: ['PENDING', 'ISSUED'] } }
   });
@@ -120,6 +136,8 @@ export async function confirmHold(
   // Stop counting the hold first, so the ticket takes exactly the place it set aside.
   await tx.ticketHold.update({ where: { id: hold.id }, data: { confirmedAt: now } });
   const ticket = await tx.ticketType.findUniqueOrThrow({ where: { id: hold.ticketId } });
+  if (!holdFootprintMatches(hold.footprint, footprint(lockedEvent, ticket)))
+    conflict('The ticket or event dates changed. Reserve a place again.');
   const registration = await tx.attendeeRegistration.findFirst({
     where: { eventId, attendeeId: attendee.id, cancelledAt: null },
     select: { id: true }
@@ -139,12 +157,17 @@ export async function confirmHold(
     registration
   });
   await tx.ticketHold.update({ where: { id: hold.id }, data: { issuanceId: issued.id } });
+  if (offer)
+    await tx.waitlistEntry.update({
+      where: { id: offer.id },
+      data: { state: 'CLAIMED', tokenDigest: null, revision: { increment: 1 } }
+    });
   await ticketAudit({ tx, actor, event }, 'Issued reserved ticket', issued.id, ticket.name);
   return issued;
 }
 
 async function findHold({ tx, event }: TicketContext, id: string) {
-  const hold = await tx.ticketHold.findFirst({ where: { id, eventId: event.id } });
+  const hold = await tx.ticketHold.findFirst({ where: { id, eventId: event.id, source: 'API' } });
   return hold ?? missing();
 }
 
@@ -158,7 +181,8 @@ export async function releaseReservation(ctx: TicketContext, body: unknown) {
   requireTicketPermission(ctx.canIssue);
   const { id } = input(z.object({ id: recordId }), body);
   await lockCapacity(ctx.tx, ctx.event.id);
-  return view(await releaseHold(ctx.tx, await findHold(ctx, id)), new Date());
+  const hold = await releaseHold(ctx.tx, await findHold(ctx, id));
+  return { ...view(hold, await capacityNow(ctx.tx)), status: 'released' };
 }
 
 const confirmation = z.object({
@@ -220,7 +244,7 @@ export function reservationList(userId: string, eventId: string, query: unknown)
     requireTicketPermission(ctx.canIssue);
     const args = input(z.object({ page }), query);
     const now = new Date();
-    const where: Prisma.TicketHoldWhereInput = { eventId, ...activeHolds(now) };
+    const where: Prisma.TicketHoldWhereInput = { eventId, source: 'API', ...activeHolds(now) };
     const total = await tx.ticketHold.count({ where });
     const rows = await tx.ticketHold.findMany({
       where,
@@ -230,4 +254,51 @@ export function reservationList(userId: string, eventId: string, query: unknown)
     });
     return { page: args.page, total, items: rows.map((row) => view(row, now)) };
   });
+}
+
+/** All calls share the event lock. The caller's transaction owns rollback of the entire batch. */
+export async function reserveGroup(
+  tx: Transaction,
+  eventId: string,
+  requestId: string,
+  lines: { itemKey: string; ticketId: string }[],
+  replace: string[] = []
+) {
+  await lockCapacity(tx, eventId);
+  if (
+    !lines.length ||
+    lines.length > 50 ||
+    new Set(lines.map((line) => line.itemKey)).size !== lines.length ||
+    new Set(replace).size !== replace.length ||
+    replace.length > 50
+  )
+    invalid('Choose distinct reservation items.');
+  const key = { eventId, operation: 'reserve-group', requestId };
+  const fingerprint = JSON.stringify({ lines, replace: replace.toSorted() });
+  const receipt = await tx.capacityReceipt.findUnique({
+    where: { eventId_operation_requestId: key }
+  });
+  if (receipt) {
+    if (receipt.input !== fingerprint) conflict('This request ID was already used.');
+    return receipt.result as { holdIds: string[] };
+  }
+  const now = await capacityNow(tx);
+  const previous = await tx.ticketHold.findMany({
+    where: { eventId, id: { in: replace }, source: 'PUBLIC', ...activeHolds(now) }
+  });
+  if (previous.length !== replace.length) conflict(expired);
+  // Only call with source hold IDs resolved from the authorized checkout.
+  for (const hold of previous) await releaseHold(tx, hold);
+  const holdIds: string[] = [];
+  for (const [index, line] of lines.entries()) {
+    const hold = await createHold(tx, eventId, {
+      source: 'PUBLIC',
+      ticketId: line.ticketId,
+      requestId: `group-${requestId}-${index}`
+    });
+    holdIds.push(hold.id);
+  }
+  const result = { holdIds };
+  await tx.capacityReceipt.create({ data: { ...key, input: fingerprint, result } });
+  return result;
 }

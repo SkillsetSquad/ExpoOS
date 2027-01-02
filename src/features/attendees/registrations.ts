@@ -1,12 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import type { Attendee } from '@prisma/expoos-client';
-import {
-  activeMembership,
-  workspaceSnapshot,
-  workspaceTransaction,
-  type Transaction
-} from '@/features/workspace/data';
+import { activeMembership, workspaceSnapshot, type Transaction } from '@/features/workspace/data';
 import { organizationId, managesWorkspace } from '@/features/workspace/model';
 import { input, recordId } from '@/features/workspace/validation';
 import { OperationError } from '@/server/entrypoint-policy';
@@ -25,13 +20,16 @@ import {
   type Actor
 } from './common';
 import type { Registration, Roster } from './api';
-import { announceStock } from '@/features/tickets/alerts';
+import { announceStock, queueStockAlerts } from '@/features/tickets/alerts';
 import {
+  capacityNow,
+  capacityTransaction,
   claimSeat,
   lockCapacity,
   releaseKept,
   type Entitlement
 } from '@/features/tickets/capacity';
+import { offerFreedPlaces } from '@/features/tickets/waitlist';
 import { escapePattern } from '@/features/companies/normalize';
 
 async function access(tx: Transaction, userId: string, eventId: string) {
@@ -64,6 +62,11 @@ export async function register(
     select: { name: true }
   });
   if (!event) return missing();
+  await lockCapacity(tx, eventId);
+  const [person] = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "Attendee" WHERE id = ${a.id} AND "mergedIntoId" IS NULL FOR UPDATE
+  `;
+  if (!person) conflict('This attendee profile changed. Reload before registering.');
   if (
     await tx.attendeeRegistration.count({ where: { eventId, attendeeId: a.id, cancelledAt: null } })
   )
@@ -201,7 +204,9 @@ export function changeRegistration(
   operation: string,
   body: unknown
 ) {
-  const change = workspaceTransaction(async (tx) => {
+  const change = capacityTransaction(async (tx) => {
+    await access(tx, userId, eventId);
+    const locked = await lockCapacity(tx, eventId);
     const { manager, canManage, actor, event } = await access(tx, userId, eventId);
     if (!canManage) throw new OperationError(403);
     if (operation === 'cancel') {
@@ -211,9 +216,8 @@ export function changeRegistration(
       });
       if (!row) return missing();
       if (row.cancelledAt) conflict('This registration has already been cancelled.');
-      const now = new Date();
-      const { cancellationPolicy } = await lockCapacity(tx, eventId);
-      const keep = cancellationPolicy === 'KEEP';
+      const now = await capacityNow(tx);
+      const keep = locked.cancellationPolicy === 'KEEP';
       await tx.attendeeRegistration.update({
         where: { id },
         data: { cancelledAt: now, releasedAt: keep ? null : now }
@@ -239,6 +243,8 @@ export function changeRegistration(
         { registrationId: id },
         eventId
       );
+      await offerFreedPlaces(tx, locked);
+      await queueStockAlerts(tx, locked);
       return { id };
     }
     if (operation !== 'register') return missing();
@@ -266,10 +272,12 @@ export function changeRegistration(
         }
       });
     }
-    return register(tx, actor, eventId, attendee, data.source, data.answers);
+    const result = await register(tx, actor, eventId, attendee, data.source, data.answers);
+    await queueStockAlerts(tx, locked);
+    return result;
   });
   return change.then(async (result) => {
-    await announceStock(eventId);
+    await announceStock(eventId, false);
     return result;
   });
 }
@@ -327,14 +335,18 @@ const submission = registerInput
  */
 export function registerSubmission(userId: string, eventId: string, body: unknown) {
   const { source, answers, ...details } = input(submission, body);
-  const change = workspaceTransaction(async (tx) => {
+  const change = capacityTransaction(async (tx) => {
+    await access(tx, userId, eventId);
+    const locked = await lockCapacity(tx, eventId);
     const { canManage, actor } = await access(tx, userId, eventId);
     if (!canManage) throw new OperationError(403);
     const { attendee, saved } = await submittedAttendee(tx, actor, details, source);
-    return register(tx, actor, eventId, attendee, source, answers, saved);
+    const result = await register(tx, actor, eventId, attendee, source, answers, saved);
+    await queueStockAlerts(tx, locked);
+    return result;
   });
   return change.then(async (result) => {
-    await announceStock(eventId);
+    await announceStock(eventId, false);
     return result;
   });
 }

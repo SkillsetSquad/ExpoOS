@@ -119,6 +119,7 @@ export const sample = {
   credential: 'cm5crd0000000000000000001',
   allocation: 'cm5all0000000000000000001',
   reservation: 'cm5res0000000000000000001',
+  entry: 'cm5wlt0000000000000000001',
   ticket: 'cm5tkt0000000000000000001',
   ticketRequest: 'cm5trq0000000000000000001',
   interaction: 'cm5int0000000000000000001',

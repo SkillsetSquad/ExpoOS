@@ -62,15 +62,19 @@ export async function workspaceTransaction<T>(
     isolationLevel: Prisma.TransactionIsolationLevel;
     maxWait?: number;
     timeout?: number;
+    attempts?: number;
   } = { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }
 ): Promise<T> {
+  const { attempts = maxAttempts, ...transactionOptions } = options;
   for (let attempt = 1; ; attempt++) {
     try {
-      return await getPrisma().$transaction(operation, options);
+      return await getPrisma().$transaction(operation, transactionOptions);
     } catch (error) {
       if (!isWriteConflict(error)) throw error;
-      if (attempt === maxAttempts)
-        throw new OperationError(409, 'The workspace changed. Try again.');
+      if (attempt === attempts)
+        throw options.attempts
+          ? new OperationError(503, 'Capacity is busy. Retry shortly with the same request ID.')
+          : new OperationError(409, 'The workspace changed. Try again.');
       // A random delay keeps competing requests from colliding again in step.
       await new Promise((resolve) => setTimeout(resolve, Math.random() * attempt * 25));
     }

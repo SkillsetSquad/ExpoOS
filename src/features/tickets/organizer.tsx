@@ -301,6 +301,7 @@ export default function Organizer({
           revision={listRevision}
           eventId={event.id}
           canConfigure={canConfigure}
+          tickets={data.tickets}
           onChanged={() => reload()}
         />
       )}

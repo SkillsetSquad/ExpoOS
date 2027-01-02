@@ -102,8 +102,32 @@ export type TicketRequest = {
   status: string;
   reason: string | null;
 };
-export type IssuedTicket = { id: string; ticketName: string; attendeeName: string; code: string };
+export type IssuedTicket = {
+  id: string;
+  ticketTypeId: string;
+  ticketName: string;
+  attendeeName: string;
+  code: string;
+};
+export type CapacityMovement = {
+  id: string;
+  reason: string;
+  scope: 'Reservation' | 'Registration' | 'Ticket stock';
+  heldDelta: number;
+  committedDelta: number;
+  retainedDelta: number;
+  createdAt: string;
+};
+export type WaitlistRow = {
+  id: string;
+  revision: number;
+  state: 'WAITING' | 'OFFERED' | 'CLAIMED' | 'EXPIRED' | 'CANCELLED';
+  joinedAt: string;
+  ticketName: string;
+};
 export type TicketDashboard = {
+  movements: CapacityMovement[];
+  waitlist: WaitlistRow[];
   event: {
     id: string;
     slug: string | null;

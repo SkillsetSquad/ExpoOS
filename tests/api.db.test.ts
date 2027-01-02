@@ -555,7 +555,19 @@ function form(fields: Record<string, string | File>) {
     assert.equal(ticket.status, 'issued');
     const held = await call('tickets/list-tickets', { params: shop });
     assert.equal(held.items[0].attendeeName, 'Pat');
-    await call('tickets/void-ticket', { params: { eventId, ticketId: ticket.id } });
+    const exchangeType = await call('ticket-types/create-ticket-type', {
+      params: shop,
+      body: { requestId: uuid(), name: 'Alternate pass', inventory: 5, control: 'OPEN' }
+    });
+    const replacement = await call('tickets/exchange-ticket', {
+      params: { eventId, ticketId: ticket.id },
+      body: {
+        targetTicketTypeId: exchangeType.id,
+        requestId: uuid(),
+        reason: 'Attendee changed pass'
+      }
+    });
+    await call('tickets/void-ticket', { params: { eventId, ticketId: replacement.id } });
 
     const reserve = () =>
       call('reservations/create-reservation', {
@@ -574,6 +586,60 @@ function form(fields: Record<string, string | File>) {
     });
     assert.equal(seated.status, 'issued');
     await call('ticket-types/release-cancelled-places', { params: shop });
+    await call('ticket-types/list-capacity-movements', { params: shop });
+    await call('ticket-types/set-ticket-capacity', {
+      params: shop,
+      body: { cancellationPolicy: 'KEEP', publicCheckout: true }
+    });
+    await call('registrations/cancel-registration', { params: { eventId, registrationId: pat } });
+    await call('ticket-types/release-retained-places', {
+      params: shop,
+      body: {
+        registrationIds: [pat],
+        confirm: true,
+        reason: 'Attendee returned the place',
+        requestId: uuid()
+      }
+    });
+    const waitlistType = await call('ticket-types/create-ticket-type', {
+      params: shop,
+      body: {
+        requestId: uuid(),
+        name: 'Standby pass',
+        inventory: 1,
+        control: 'OPEN',
+        waitlistEligible: true
+      }
+    });
+    await db.event.update({ where: { id: eventId }, data: { waitlistEnabled: true } });
+    await db.emailSettings.upsert({
+      where: { organizationId },
+      create: {
+        organizationId,
+        hostname: 'smtp.example.test',
+        passwordEncrypted: 'test',
+        fromAddress: 'sender@example.test'
+      },
+      update: {
+        hostname: 'smtp.example.test',
+        passwordEncrypted: 'test',
+        fromAddress: 'sender@example.test'
+      }
+    });
+    const waitlistEntry = await db.waitlistEntry.create({
+      data: { eventId, ticketId: waitlistType.id, emailKey: 'waitlist@example.test' }
+    });
+    await call('ticket-types/list-waitlist-entries', { params: shop });
+    await call('ticket-types/offer-waitlist-entry', {
+      params: { eventId, entryId: waitlistEntry.id },
+      body: { revision: 0, reason: 'A place opened', requestId: uuid() }
+    });
+    await call('ticket-types/cancel-waitlist-entry', {
+      params: { eventId, entryId: waitlistEntry.id },
+      body: { revision: 1, reason: 'Attendee asked to cancel', requestId: uuid() }
+    });
+    await db.emailSettings.update({ where: { organizationId }, data: { hostname: null } });
+    const replacementPat = await holder('PatReplacement');
 
     const speaker = await call('ticket-types/create-ticket-type', {
       params: shop,
@@ -589,7 +655,7 @@ function form(fields: Record<string, string | File>) {
     const speakerPath = { eventId, ticketTypeId: speaker.id };
     const invite = await call('ticket-types/create-ticket-credential', {
       params: speakerPath,
-      body: { registrationId: pat }
+      body: { registrationId: replacementPat }
     });
     const replaced = await call('ticket-types/rotate-ticket-credential', {
       params: { ...speakerPath, credentialId: invite.id }
@@ -599,7 +665,7 @@ function form(fields: Record<string, string | File>) {
       body: {
         requestId: uuid(),
         ticketTypeId: speaker.id,
-        registrationId: pat,
+        registrationId: replacementPat,
         token: replaced.secret
       }
     });

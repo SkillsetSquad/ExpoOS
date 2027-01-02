@@ -1,4 +1,5 @@
 import 'server-only';
+import { capacityTransaction, lockCapacity } from '@/features/tickets/capacity';
 import { z } from 'zod';
 import type { Prisma } from '@prisma/expoos-client';
 import { organizationId } from '@/features/workspace/model';
@@ -31,7 +32,7 @@ import {
   snapshot
 } from './common';
 import { register } from './registrations';
-import { announceStock } from '@/features/tickets/alerts';
+import { announceStock, queueStockAlerts } from '@/features/tickets/alerts';
 import type { Directory, Fields, Profile, Registration } from './api';
 import { requireCompany } from '@/features/companies/access';
 import { escapePattern } from '@/features/companies/normalize';
@@ -223,8 +224,13 @@ export async function saveAttendee(userId: string, body: unknown) {
   const { id, revision, eventId, allowSimilar, removePhoto, ...data } = input(save, details);
   if (id && eventId) invalid('Register for another event from the profile.');
   const photo = form?.get('photo') ? await convertEventImage(form.get('photo'), 'logo') : null;
-  const result = await workspaceTransaction(async (tx) => {
+  const result = await (eventId ? capacityTransaction : workspaceTransaction)(async (tx) => {
     const { user } = await requireManager(tx, userId);
+    if (eventId) {
+      const event = await tx.event.findFirst({ where: { id: eventId, organizationId } });
+      if (!event) return missing();
+      await lockCapacity(tx, eventId);
+    }
     const prior = id ? await current(tx, id, revision ?? -1) : null;
     if (data.companyId) {
       const company = await requireCompany(
@@ -283,10 +289,13 @@ export async function saveAttendee(userId: string, body: unknown) {
         ? 'Updated profile' + (changed.length ? ' · ' + changed.join(', ') : '')
         : 'Created profile'
     );
-    if (eventId) await register(tx, user, eventId, row, data.source, []);
+    if (eventId) {
+      await register(tx, user, eventId, row, data.source, []);
+      await queueStockAlerts(tx, await tx.event.findUniqueOrThrow({ where: { id: eventId } }));
+    }
     return { id: attendeeId };
   });
-  if (eventId) await announceStock(eventId);
+  if (eventId) await announceStock(eventId, false);
   return result;
 }
 export function addNote(userId: string, body: unknown) {
@@ -329,8 +338,25 @@ export function mergeAttendees(userId: string, body: unknown) {
     body
   );
   if (keepId === dropId) invalid('Choose two different profiles.');
-  return workspaceTransaction(async (tx) => {
+  return capacityTransaction(async (tx) => {
     const { user } = await requireManager(tx, userId);
+    const events = () =>
+      tx.event.findMany({
+        where: {
+          organizationId,
+          OR: [
+            { registrations: { some: { attendeeId: { in: [keepId, dropId] } } } },
+            { ticketIssuances: { some: { attendeeId: { in: [keepId, dropId] } } } }
+          ]
+        },
+        orderBy: { id: 'asc' },
+        select: { id: true }
+      });
+    const affected = await events();
+    for (const event of affected) await lockCapacity(tx, event.id);
+    await tx.$queryRaw`SELECT id FROM "Attendee" WHERE id IN (${keepId}, ${dropId}) ORDER BY id FOR UPDATE`;
+    if (JSON.stringify(affected) !== JSON.stringify(await events()))
+      conflict('Registrations changed during the merge. Try again.');
     const left = await current(tx, keepId, keepRevision),
       right = await current(tx, dropId, dropRevision);
     const source = fromRight.includes('email') ? right : left;

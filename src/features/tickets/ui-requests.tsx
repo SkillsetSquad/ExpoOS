@@ -2,15 +2,18 @@
 
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { SearchSelect } from '@/components/ui/search-select';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Field } from '@/features/workspace/components/forms';
-import { ticketRequest, type IssuedTicket, type TicketRequest } from './api';
+import { ticketRequest, type IssuedTicket, type TicketRequest, type TicketRow } from './api';
 import { Checkbox, ErrorText, message, textareaClass } from './ui-shared';
 
 type Action =
   | { kind: 'approve'; request: TicketRequest }
   | { kind: 'decline'; request: TicketRequest }
-  | { kind: 'void'; issuance: IssuedTicket };
+  | { kind: 'void'; issuance: IssuedTicket }
+  | { kind: 'exchange'; issuance: IssuedTicket };
 
 const pageSize = 25;
 
@@ -45,16 +48,20 @@ function useTicketList<Item>(eventId: string, kind: 'requests' | 'issuances', re
 export function RequestsPanel({
   eventId,
   canConfigure,
+  tickets,
   revision,
   onChanged
 }: {
   eventId: string;
   canConfigure: boolean;
+  tickets: TicketRow[];
   revision: number;
   onChanged: () => void;
 }) {
   const [action, setAction] = useState<Action | null>(null);
   const [reason, setReason] = useState('');
+  const [target, setTarget] = useState('');
+  const [requestId, setRequestId] = useState('');
   const [complimentary, setComplimentary] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -64,6 +71,8 @@ export function RequestsPanel({
   function open(next: Action) {
     setError('');
     setReason('');
+    setTarget('');
+    if (next.kind === 'exchange') setRequestId(crypto.randomUUID());
     setComplimentary(false);
     setAction(next);
   }
@@ -78,7 +87,7 @@ export function RequestsPanel({
       onChanged();
     } catch (err) {
       // A decline keeps its dialog, so the typed reason is not lost.
-      if (operation !== 'decide' || action?.kind !== 'decline') setAction(null);
+      if (action?.kind !== 'exchange' && action?.kind !== 'decline') setAction(null);
       setError(message(err, 'Could not complete the action.'));
       onChanged();
     } finally {
@@ -91,6 +100,13 @@ export function RequestsPanel({
     else void send('decide', { id: request.id, approve: true });
   }
 
+  const eligible = tickets.filter(
+    (ticket) =>
+      ticket.pricing === 'FREE' &&
+      !ticket.approvalRequired &&
+      ticket.visibility !== 'INVITE_ONLY' &&
+      ['AVAILABLE', 'SOLD_OUT'].includes(ticket.status)
+  );
   const pending = requests.items.filter((r) => r.status === 'pending');
   const decided = requests.items.filter((r) => r.status !== 'pending');
 
@@ -157,13 +173,23 @@ export function RequestsPanel({
                 <p className='text-muted-foreground text-sm break-words'>{issuance.ticketName}</p>
                 <p className='font-mono text-xs break-all'>{issuance.code}</p>
               </div>
-              <button
-                type='button'
-                className='text-destructive min-h-11 shrink-0 px-2 text-sm underline'
-                onClick={() => open({ kind: 'void', issuance })}
-              >
-                Void
-              </button>
+              <div className='flex shrink-0 flex-wrap justify-end'>
+                {tickets.some(
+                  (ticket) => ticket.id === issuance.ticketTypeId && ticket.pricing === 'FREE'
+                ) &&
+                  eligible.some((ticket) => ticket.id !== issuance.ticketTypeId) && (
+                    <Button variant='ghost' onClick={() => open({ kind: 'exchange', issuance })}>
+                      Exchange
+                    </Button>
+                  )}
+                <button
+                  type='button'
+                  className='text-destructive min-h-11 shrink-0 px-2 text-sm underline'
+                  onClick={() => open({ kind: 'void', issuance })}
+                >
+                  Void
+                </button>
+              </div>
             </li>
           ))}
         </ul>
@@ -221,6 +247,43 @@ export function RequestsPanel({
               </Field>
               <ErrorText>{error}</ErrorText>
             </>
+          )}
+        </ConfirmDialog>
+      )}
+      {action?.kind === 'exchange' && (
+        <ConfirmDialog
+          title='Exchange this free ticket?'
+          description='The existing ticket code stops working when the new ticket is issued.'
+          confirmLabel='Exchange ticket'
+          confirmDisabled={busy || !target || !reason.trim()}
+          onCancel={() => setAction(null)}
+          onConfirm={() =>
+            send('exchange', { id: action.issuance.id, ticketId: target, reason, requestId })
+          }
+        >
+          {(dialog) => (
+            <div className='space-y-3'>
+              <Field label='New ticket'>
+                <SearchSelect
+                  portalContainer={dialog}
+                  searchLabel='Search tickets'
+                  placeholder='Choose a ticket'
+                  options={eligible
+                    .filter((ticket) => ticket.id !== action.issuance.ticketTypeId)
+                    .map((ticket) => ({ value: ticket.id, label: ticket.name }))}
+                  value={target}
+                  onValueChange={setTarget}
+                />
+              </Field>
+              <Field label='Reason'>
+                <Input
+                  value={reason}
+                  maxLength={300}
+                  onChange={(event) => setReason(event.target.value)}
+                />
+              </Field>
+              <ErrorText>{error}</ErrorText>
+            </div>
           )}
         </ConfirmDialog>
       )}

@@ -2,24 +2,27 @@ import 'server-only';
 import { z } from 'zod';
 import { missing } from '@/features/attendees/common';
 import { escapePattern } from '@/features/companies/normalize';
-import { workspaceSnapshot, workspaceTransaction } from '@/features/workspace/data';
+import { workspaceSnapshot } from '@/features/workspace/data';
 import { input } from '@/features/workspace/validation';
 import { attendeeScope, requireTicketPermission, ticketAccess, type TicketContext } from './access';
 import type { TicketDashboard } from './api';
-import { announceStock } from './alerts';
+import { announceStock, queueStockAlerts } from './alerts';
 import { availability } from './availability';
 import {
   activeHolds,
   capacityTransaction,
+  lockCapacity,
   placeChecker,
   registrationCount,
   usesStock
 } from './capacity';
+import { changeWaitlist, movements, releaseRetained, waitlistRows } from './capacity-operations';
 import { catalogueOperation, ticketForm } from './catalogue';
 import { mutateCredential } from './credentials';
 import { confirmReservation, releaseReservation, reserve } from './holds';
-import { decideTicket, issueTicket, voidTicket } from './issue';
+import { decideTicket, exchangeTicket, issueTicket, voidTicket } from './issue';
 import { capacityView } from './settings';
+import { offerFreedPlaces } from './waitlist';
 
 function name(person: { firstName: string; lastName: string }) {
   return [person.firstName, person.lastName].filter(Boolean).join(' ');
@@ -88,6 +91,11 @@ async function dashboard(ctx: TicketContext): Promise<TicketDashboard> {
     });
   return {
     capacity: await capacityView(tx, event, now),
+    movements: canConfigure ? (await movements(tx, eventId)).items : [],
+    waitlist:
+      event.waitlistEnabled && (canConfigure || canIssue)
+        ? (await waitlistRows(tx, eventId, { state: { in: ['WAITING', 'OFFERED'] } })).items
+        : [],
     tickets,
     event: {
       id: eventId,
@@ -262,7 +270,62 @@ export function ticketPeople(userId: string, eventId: string, query: unknown) {
   return workspaceSnapshot(async (tx) => people(await ticketAccess(tx, userId, eventId), query));
 }
 
-const reservations = ['reserve', 'confirm-reservation', 'release-reservation'];
+const stockChanges = new Set([
+  'issue',
+  'decide',
+  'void',
+  'exchange',
+  'confirm-reservation',
+  'save',
+  'state',
+  'capacity',
+  'allocation',
+  'remove-allocation',
+  'release-kept',
+  'release-retained'
+]);
+
+/** Changes after which someone on the waitlist may be able to have a place. */
+const freeingChanges = new Set([...stockChanges, 'release-reservation', 'cancel-waitlist']);
+
+async function mutateTickets(ctx: TicketContext, operation: string, body: unknown) {
+  switch (operation) {
+    case 'offer-waitlist':
+    case 'cancel-waitlist':
+      return changeWaitlist(ctx, operation, body);
+    case 'release-retained':
+      return releaseRetained(ctx, body);
+    case 'exchange':
+      return exchangeTicket(ctx, body);
+    case 'issue':
+      return issueTicket(ctx, body);
+    case 'decide':
+      return decideTicket(ctx, body);
+    case 'void':
+      return voidTicket(ctx, body);
+    case 'reserve':
+      return reserve(ctx, body);
+    case 'confirm-reservation':
+      return confirmReservation(ctx, body);
+    case 'release-reservation':
+      return releaseReservation(ctx, body);
+    case 'credential':
+    case 'revoke':
+      return mutateCredential(ctx, operation, body);
+    case 'save':
+    case 'state':
+    case 'capacity':
+    case 'allocation':
+    case 'remove-allocation':
+    case 'release-kept':
+    case 'category':
+    case 'remove-category':
+    case 'reorder-categories':
+      return catalogueOperation(ctx, operation, body);
+    default:
+      return missing();
+  }
+}
 
 export async function updateTickets(
   userId: string,
@@ -270,41 +333,19 @@ export async function updateTickets(
   operation: string,
   body: unknown
 ) {
-  const run = reservations.includes(operation) ? capacityTransaction : workspaceTransaction;
-  const result = await run(async (tx) => {
+  const { result, offered } = await capacityTransaction(async (tx) => {
+    await ticketAccess(tx, userId, eventId);
+    await lockCapacity(tx, eventId);
     const ctx = await ticketAccess(tx, userId, eventId);
-    switch (operation) {
-      case 'issue':
-        return issueTicket(ctx, body);
-      case 'decide':
-        return decideTicket(ctx, body);
-      case 'void':
-        return voidTicket(ctx, body);
-      case 'reserve':
-        return reserve(ctx, body);
-      case 'confirm-reservation':
-        return confirmReservation(ctx, body);
-      case 'release-reservation':
-        return releaseReservation(ctx, body);
-      case 'credential':
-      case 'revoke':
-        return mutateCredential(ctx, operation, body);
-      case 'save':
-      case 'state':
-      case 'capacity':
-      case 'allocation':
-      case 'remove-allocation':
-      case 'release-kept':
-      case 'category':
-      case 'remove-category':
-      case 'reorder-categories':
-        return catalogueOperation(ctx, operation, body);
-      default:
-        return missing();
+    const result = await mutateTickets(ctx, operation, body);
+    let offered = 0;
+    if (freeingChanges.has(operation)) {
+      const event = await tx.event.findUniqueOrThrow({ where: { id: eventId } });
+      offered = await offerFreedPlaces(tx, event);
+      if (stockChanges.has(operation)) await queueStockAlerts(tx, event);
     }
+    return { result, offered };
   });
-  // A reservation can still lapse, so it changes no warning until it is confirmed.
-  if (!['reserve', 'release-reservation', 'credential', 'revoke'].includes(operation))
-    await announceStock(eventId);
+  if (stockChanges.has(operation) || offered) await announceStock(eventId, false);
   return result;
 }

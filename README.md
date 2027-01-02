@@ -81,6 +81,7 @@ Those event workflows and that scale are still ahead of us. We haven’t tested 
 
 - Ticket waitlisting
 - Online ticket payments
+- Filtering capacity movement history by day. Registration entries don't record which days they cover.
 
 ## Run locally
 

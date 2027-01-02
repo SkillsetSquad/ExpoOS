@@ -1,16 +1,24 @@
 // Runs against a real PostgreSQL database and is skipped without TEST_DATABASE_URL.
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { Resolver } from 'node:dns/promises';
 import type { PrismaClient } from '@prisma/expoos-client';
 import { changeRegistration } from '@/features/attendees/registrations';
 import { saveAttendee } from '@/features/attendees/records';
 import { encryptSmtpPassword } from '@/features/email/data';
 import { announceStock } from '@/features/tickets/alerts';
 import type { TicketForm } from '@/features/tickets/api';
+import { activeHolds, capacityTransaction, lockCapacity } from '@/features/tickets/capacity';
+import { dispatchCapacityMail } from '@/features/tickets/capacity-mail';
+import { capacityList } from '@/features/tickets/capacity-operations';
+import { sweepCapacityEvent } from '@/features/tickets/capacity-worker';
+import { reserveGroup } from '@/features/tickets/holds';
+import { joinWaitlist, offerToken, waitlistAdmission } from '@/features/tickets/waitlist';
 import { checkout, checkoutLimits } from '@/features/tickets/checkout';
 import { ticketDashboard, updateTickets } from '@/features/tickets/dashboard';
 import { catalogue } from '@/features/tickets/public';
+import { saveEvent } from '@/features/workspace/events';
 import { organizationId } from '@/features/workspace/model';
 import { withPrisma } from '@/server/db/prisma';
 import { startMailFixture, testSmtp, type FixtureMail } from './fixtures/smtp';
@@ -171,6 +179,21 @@ async function mailed(subject: RegExp) {
   return [];
 }
 
+/** A published event whose one ticket type has a queue. */
+async function queue(db: PrismaClient, inventory: number) {
+  const event = await setup(db);
+  const id = await ticket(event.id, { waitlistEligible: true, inventory });
+  await limits(event.id, { publicCheckout: true });
+  await db.event.update({ where: { id: event.id }, data: { waitlistEnabled: true } });
+  const join = (person: string) =>
+    capacityTransaction((tx) =>
+      joinWaitlist(tx, { eventId: event.id, emailKey: address(person) }, id)
+    );
+  const state = async (person: string) =>
+    (await db.waitlistEntry.findFirstOrThrow({ where: { emailKey: address(person) } })).state;
+  return { event, id, join, state };
+}
+
 (url ? describe : describe.skip)('capacity against PostgreSQL', () => {
   let stopMail: () => Promise<void>;
   before(async () => {
@@ -181,17 +204,337 @@ async function mailed(subject: RegExp) {
     await stopMail?.();
   });
 
-  database('fifty buyers at once get exactly the five places there are', async (db) => {
+  database(
+    '1,000 reservation attempts produce exactly ten holds with matching history',
+    async (db) => {
+      const event = await setup(db);
+      await limits(event.id, { dailyCapacity: 10 });
+      const id = await ticket(event.id, { inventory: 10 });
+      const results = await Promise.allSettled(
+        Array.from({ length: 1000 }, () => reserve(event.id, id))
+      );
+      assert.equal(fulfilled(results), 10);
+      assert.deepEqual(refusals(results), []);
+      assert.equal(await db.ticketHold.count({ where: { ...activeHolds(new Date()) } }), 10);
+      assert.equal((await ticketDashboard('owner', event.id)).capacity.held, 10);
+      const [ledger] = await db.$queryRaw<
+        { held: number }[]
+      >`SELECT SUM("heldDelta")::int AS held FROM "InventoryMovement"`;
+      assert.equal(ledger.held, 10);
+    }
+  );
+
+  database(
+    'confirmation uses the current database clock after waiting for the event lock',
+    async (db) => {
+      const event = await setup(db);
+      const id = await ticket(event.id);
+      const hold = await reserve(event.id, id);
+      await db.ticketHold.update({
+        where: { id: hold.id },
+        data: { expiresAt: new Date(Date.now() + 500) }
+      });
+      const ready = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const blocker = capacityTransaction(async (tx) => {
+        await lockCapacity(tx, event.id);
+        ready.resolve();
+        await release.promise;
+      });
+      await ready.promise;
+      const rejected = assert.rejects(confirm(event.id, hold.id, 'too-late'), /expired/i);
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      release.resolve();
+      await Promise.all([blocker, rejected]);
+      assert.equal(await db.ticketIssuance.count(), 0);
+      assert.equal((await sweepCapacityEvent(event.id, false)).expired, 1);
+      assert.equal((await sweepCapacityEvent(event.id, false)).expired, 0);
+      assert.equal(
+        await db.inventoryMovement.count({ where: { subjectId: hold.id, reason: 'EXPIRE' } }),
+        1
+      );
+    }
+  );
+
+  database('group exchange rolls back every change when the target does not fit', async (db) => {
     const event = await setup(db);
-    await limits(event.id, { dailyCapacity: 5 });
-    const id = await ticket(event.id);
-    const results = await Promise.allSettled(
-      Array.from({ length: 50 }, () => reserve(event.id, id))
+    const original = await ticket(event.id, { inventory: 1 });
+    const target = await ticket(event.id, { name: 'Second pass', inventory: 1 });
+    const requestId = randomUUID();
+    const lines = [{ itemKey: 'one', ticketId: original }];
+    const current = await capacityTransaction((tx) => reserveGroup(tx, event.id, requestId, lines));
+    assert.deepEqual(
+      await capacityTransaction((tx) => reserveGroup(tx, event.id, requestId, lines)),
+      current
     );
-    assert.equal(fulfilled(results), 5);
-    assert.deepEqual(refusals(results), []);
-    assert.equal(await db.ticketHold.count(), 5);
+    const bad = [
+      { itemKey: 'one', ticketId: target },
+      { itemKey: 'two', ticketId: target }
+    ];
+    await assert.rejects(
+      capacityTransaction((tx) => reserveGroup(tx, event.id, randomUUID(), bad, current.holdIds)),
+      /inventory/i
+    );
+    assert.equal(await db.ticketHold.count({ where: { ...activeHolds(new Date()) } }), 1);
+    const changed = await capacityTransaction((tx) =>
+      reserveGroup(tx, event.id, randomUUID(), bad.slice(0, 1), current.holdIds)
+    );
+    assert.notEqual(changed.holdIds[0], current.holdIds[0]);
+    assert.equal(
+      (await db.ticketHold.findUniqueOrThrow({ where: { id: changed.holdIds[0] } })).ticketId,
+      target
+    );
   });
+
+  database(
+    'rescheduling keeps live reservations stable and a failed ticket exchange keeps the original',
+    async (db) => {
+      const event = await setup(db);
+      await limits(event.id, { dailyCapacity: 1 });
+      const dayOne = await ticket(event.id, {
+        validFrom: '2099-01-01',
+        validThrough: '2099-01-01'
+      });
+      const dayTwo = await ticket(event.id, {
+        name: 'Day Two',
+        validFrom: '2099-01-02',
+        validThrough: '2099-01-02'
+      });
+      const issued = await issue(event.id, dayOne, 'first');
+      const hold = await reserve(event.id, dayTwo);
+      const exchange = {
+        id: issued.id,
+        ticketId: dayTwo,
+        reason: 'Change day',
+        requestId: randomUUID()
+      };
+      await assert.rejects(updateTickets('owner', event.id, 'exchange', exchange), /venue full/i);
+      assert.equal(
+        (await db.ticketIssuance.findUniqueOrThrow({ where: { id: issued.id } })).state,
+        'ISSUED'
+      );
+      await assert.rejects(
+        saveEvent(
+          'owner',
+          {
+            name: event.name,
+            revision: event.revision,
+            startDate: '2099-01-01',
+            endDate: '2099-01-01'
+          },
+          event.id
+        ),
+        /live reservations/i
+      );
+      await updateTickets('owner', event.id, 'release-reservation', { id: hold.id });
+      const swapped = await updateTickets('owner', event.id, 'exchange', exchange);
+      assert.deepEqual(await updateTickets('owner', event.id, 'exchange', exchange), swapped);
+      assert.equal(await db.attendeeRegistration.count(), 1);
+      const current = await db.ticketIssuance.findFirstOrThrow({ where: { state: 'ISSUED' } });
+      assert.equal(current.ticketId, dayTwo);
+      assert.notEqual(current.code, issued.code);
+    }
+  );
+
+  database(
+    'waitlist expiry frees one offer and wakes the next verified entry in queue order',
+    async (db) => {
+      const event = await setup(db);
+      const id = await ticket(event.id, { waitlistEligible: true, inventory: 1 });
+      await limits(event.id, { publicCheckout: true });
+      const principal = (emailKey: string) => ({ eventId: event.id, emailKey });
+      const first = principal('first@example.test');
+      const second = principal('second@example.test');
+      await assert.rejects(capacityTransaction((tx) => joinWaitlist(tx, first, id)));
+      await db.event.update({ where: { id: event.id }, data: { waitlistEnabled: true } });
+      const a = await capacityTransaction((tx) => joinWaitlist(tx, first, id));
+      const b = await capacityTransaction((tx) => joinWaitlist(tx, second, id));
+      assert.equal((await capacityTransaction((tx) => joinWaitlist(tx, first, id))).id, a.id);
+      assert.deepEqual(await sweepCapacityEvent(event.id, false), { expired: 0, offered: 1 });
+      const original = await db.waitlistEntry.findUniqueOrThrow({ where: { id: a.id } });
+      const token = offerToken(original.offerHoldId!);
+      await assert.rejects(capacityTransaction((tx) => waitlistAdmission(tx, second, a.id, token)));
+      assert.equal(
+        (await capacityTransaction((tx) => waitlistAdmission(tx, first, a.id, token))).id,
+        original.offerHoldId
+      );
+      await db.ticketHold.update({
+        where: { id: original.offerHoldId! },
+        data: { expiresAt: new Date(0) }
+      });
+      assert.deepEqual(await sweepCapacityEvent(event.id, false), { expired: 1, offered: 1 });
+      assert.deepEqual(await sweepCapacityEvent(event.id, false), { expired: 0, offered: 0 });
+      assert.equal(
+        (await db.waitlistEntry.findUniqueOrThrow({ where: { id: a.id } })).state,
+        'EXPIRED'
+      );
+      assert.equal(
+        (await db.waitlistEntry.findUniqueOrThrow({ where: { id: b.id } })).state,
+        'OFFERED'
+      );
+      assert.equal(await db.capacityJob.count({ where: { kind: 'WAITLIST_MAIL' } }), 2);
+      await dispatchCapacityMail(event.id);
+      await dispatchCapacityMail(event.id);
+      assert.deepEqual(
+        mailbox
+          .filter((item) => item.subject.startsWith('A place is available'))
+          .map((item) => item.to),
+        [second.emailKey]
+      );
+      assert.equal(
+        await db.inventoryMovement.count({
+          where: { subjectId: original.offerHoldId!, reason: 'EXPIRE' }
+        }),
+        1
+      );
+    }
+  );
+
+  database('a freed place goes to the queue before anyone else can take it', async (db) => {
+    const { event, id, join, state } = await queue(db, 1);
+    const held = await issue(event.id, id, 'holder');
+    for (const person of ['first', 'second']) await join(person);
+    await updateTickets('owner', event.id, 'void', { id: held.id });
+    // No sweep has run.
+    assert.equal(await state('first'), 'OFFERED');
+    assert.equal(await state('second'), 'WAITING');
+    await assert.rejects(reserve(event.id, id), /inventory/i);
+  });
+
+  database('one sweep offers every free place in the order people joined', async (db) => {
+    const { event, id, join, state } = await queue(db, 0);
+    for (const person of ['a', 'b', 'c']) await join(person);
+    await db.ticketType.update({ where: { id }, data: { inventory: 2 } });
+    assert.deepEqual(await sweepCapacityEvent(event.id, false), { expired: 0, offered: 2 });
+    assert.deepEqual(
+      [await state('a'), await state('b'), await state('c')],
+      ['OFFERED', 'OFFERED', 'WAITING']
+    );
+  });
+
+  database('a ticket holder ahead in the queue does not block the next person', async (db) => {
+    const { event, id, join, state } = await queue(db, 2);
+    await issue(event.id, id, 'holder');
+    await join('holder');
+    await join('next');
+    await sweepCapacityEvent(event.id, false);
+    assert.equal(await state('holder'), 'CANCELLED');
+    assert.equal(await state('next'), 'OFFERED');
+  });
+
+  database('the dashboard shows who is waiting, however long the history', async (db) => {
+    const { event, id, join } = await queue(db, 0);
+    await db.waitlistEntry.createMany({
+      data: Array.from({ length: 25 }, (_, i) => ({
+        eventId: event.id,
+        ticketId: id,
+        emailKey: address('old' + i),
+        state: 'CANCELLED' as const,
+        joinedAt: new Date(Date.UTC(2020, 0, 1, 0, i))
+      }))
+    });
+    await join('current');
+    const { waitlist } = await ticketDashboard('owner', event.id);
+    assert.deepEqual(
+      waitlist.map((row) => row.state),
+      ['WAITING']
+    );
+    const filtered = (await capacityList('owner', event.id, 'waitlist', {
+      status: 'WAITING'
+    })) as { items: unknown[] };
+    assert.equal(filtered.items.length, 1);
+  });
+
+  database('movement history can be narrowed and paged', async (db) => {
+    const event = await setup(db);
+    const id = await ticket(event.id);
+    for (let i = 0; i < 12; i++) {
+      const hold = await reserve(event.id, id);
+      await updateTickets('owner', event.id, 'release-reservation', { id: hold.id });
+    }
+    type Page = { items: { reason: string; scope: string }[]; nextCursor: string | null };
+    const list = async (query: object) =>
+      (await capacityList('owner', event.id, 'movements', query)) as Page;
+    const first = await list({});
+    assert.equal(first.items.length, 20);
+    assert.equal((await list({ cursor: first.nextCursor })).items.length, 4);
+    const released = await list({ reason: 'RELEASE' });
+    assert.equal(released.items.length, 12);
+    assert.ok(released.items.every((row) => row.reason === 'RELEASE'));
+    assert.equal((await list({ scope: 'Registration' })).items.length, 0);
+    assert.equal((await list({ to: '2000-01-01T00:00:00Z' })).items.length, 0);
+  });
+
+  database('warnings raised while mail was unset are not sent later', async (db) => {
+    const event = await setup(db);
+    const settings = await db.emailSettings.findUniqueOrThrow({ where: { organizationId } });
+    await db.emailSettings.update({ where: { organizationId }, data: { hostname: null } });
+    const id = await ticket(event.id, { inventory: 1 });
+    await issue(event.id, id, 'only');
+    await db.emailSettings.update({
+      where: { organizationId },
+      data: { hostname: settings.hostname }
+    });
+    await dispatchCapacityMail(event.id);
+    assert.equal(await db.capacityJob.count(), 0);
+    assert.equal(mailbox.length, 0);
+  });
+
+  database('an unreachable mail server is tried again', async (db) => {
+    const event = await setup(db);
+    const down = mock.method(Resolver.prototype, 'resolve4', async () => {
+      throw Object.assign(new Error('DNS down'), { code: 'ESERVFAIL' });
+    });
+    try {
+      await db.capacityJob.create({
+        data: {
+          eventId: event.id,
+          kind: 'STOCK_MAIL',
+          payload: {
+            membershipId: (await db.membership.findFirstOrThrow()).id,
+            subject: 'Sold out',
+            text: 'Sold out'
+          }
+        }
+      });
+      await dispatchCapacityMail(event.id);
+    } finally {
+      down.mock.restore();
+    }
+    const job = await db.capacityJob.findFirstOrThrow();
+    assert.equal(job.finishedAt, null);
+    assert.equal(job.leaseUntil, null);
+    assert.ok(job.availableAt > new Date());
+  });
+
+  database(
+    'a reservation that cannot get the lock fails cleanly and can be retried',
+    async (db) => {
+      const event = await setup(db);
+      const id = await ticket(event.id);
+      const request = { ticketId: id, requestId: randomUUID() };
+      const ready = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      // Holds the event row from outside the capacity transaction, which has its own time limit.
+      const blocker = db.$transaction(
+        async (tx) => {
+          await lockCapacity(tx, event.id);
+          ready.resolve();
+          await release.promise;
+        },
+        { timeout: 60_000 }
+      );
+      await ready.promise;
+      const attempt = updateTickets('owner', event.id, 'reserve', request);
+      setTimeout(() => release.resolve(), 17_000);
+      await assert.rejects(attempt, (error: { status?: number }) => error.status === 503);
+      await blocker;
+      assert.equal(await db.ticketHold.count(), 0);
+      assert.equal(await db.inventoryMovement.count(), 0);
+      await updateTickets('owner', event.id, 'reserve', request);
+      assert.equal(await db.ticketHold.count(), 1);
+    }
+  );
 
   database('staff issuing and buyers reserving at once never oversell', async (db) => {
     const event = await setup(db);

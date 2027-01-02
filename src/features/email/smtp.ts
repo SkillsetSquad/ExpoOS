@@ -27,7 +27,11 @@ const messages: Record<MailError, string> = {
 };
 
 export class SmtpError extends Error {
-  constructor(readonly reason: MailError) {
+  constructor(
+    readonly reason: MailError,
+    /** The server was never reached, so sending again cannot deliver a duplicate. */
+    readonly unsent = false
+  ) {
     super(messages[reason]);
   }
 }
@@ -68,14 +72,14 @@ async function publicAddress(hostname: string) {
       return await query;
     } catch (error) {
       if (errorCode(error) === 'ENODATA' || errorCode(error) === 'ENOTFOUND') return [];
-      throw new SmtpError('network');
+      throw new SmtpError('network', true);
     }
   }
   try {
     const records = (
       await Promise.all([answers(dns.resolve4(absolute)), answers(dns.resolve6(absolute))])
     ).flat();
-    if (!records.length) throw new SmtpError('network');
+    if (!records.length) throw new SmtpError('network', true);
     if (!records.every(isPublicSmtpAddress)) throw new SmtpError('hostname');
     return records[0];
   } finally {
@@ -92,7 +96,7 @@ function safeError(error: unknown, sending: boolean): SmtpError {
   const cause = errorCode(error, 'originalCode') ?? code ?? '';
   if (code === 'ETLS' || /CERT|TLS|SSL|SIGNATURE/.test(cause)) return new SmtpError('tls');
   if (sending && (code === 'EENVELOPE' || code === 'EMESSAGE')) return new SmtpError('rejected');
-  return new SmtpError('network');
+  return new SmtpError('network', ['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH'].includes(cause));
 }
 
 export async function runSmtp(settings: SmtpSettings, message?: Message) {

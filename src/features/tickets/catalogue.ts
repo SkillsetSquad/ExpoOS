@@ -7,7 +7,14 @@ import { currencies, input, recordId } from '@/features/workspace/validation';
 import { eventLocal, thousandths } from '@/features/sales/values';
 import { requireTicketPermission, ticketAudit, type TicketContext } from './access';
 import { statusLabels, type TicketForm } from './api';
-import { heldCount, issuedCount, keepWithinLimits, lockCapacity } from './capacity';
+import {
+  assertHoldFootprints,
+  capacityNow,
+  heldCount,
+  issuedCount,
+  keepWithinLimits,
+  lockCapacity
+} from './capacity';
 import { releaseKeptPlaces, removeAllocation, saveAllocation, saveCapacity } from './settings';
 
 export const requestKey = z.string().regex(/^(?:[a-f0-9]{32}|[a-f0-9-]{36})$/i);
@@ -174,7 +181,7 @@ async function saveTicket(ctx: TicketContext, body: unknown) {
   if (
     prior &&
     fields.inventory <
-      (await issuedCount(tx, prior.id)) + (await heldCount(tx, prior.id, new Date()))
+      (await issuedCount(tx, prior.id)) + (await heldCount(tx, prior.id, await capacityNow(tx)))
   )
     conflict('Inventory cannot be lower than tickets already issued or reserved.');
   if (
@@ -217,12 +224,14 @@ async function saveTicket(ctx: TicketContext, body: unknown) {
     });
   }
   const saved = prior
-    ? await keepWithinLimits(tx, event.id, () =>
-        tx.ticketType.update({
+    ? await keepWithinLimits(tx, event.id, async () => {
+        const updated = await tx.ticketType.update({
           where: { id: prior.id },
           data: { ...data, revision: { increment: 1 } }
-        })
-      )
+        });
+        await assertHoldFootprints(tx, event, prior.id);
+        return updated;
+      })
     : await tx.ticketType.create({
         data: { ...data, eventId: event.id, requestId: requestId!, createPayload }
       });
@@ -249,9 +258,15 @@ async function updateState(ctx: TicketContext, body: unknown) {
     data: { control: data.control, revision: { increment: 1 } }
   });
   if (data.control === 'ARCHIVED') {
-    const now = new Date();
+    const now = await capacityNow(tx);
     await tx.ticketHold.updateMany({
-      where: { ticketId: type.id, confirmedAt: null, releasedAt: null },
+      where: {
+        ticketId: type.id,
+        confirmedAt: null,
+        releasedAt: null,
+        expiredAt: null,
+        expiresAt: { gt: now }
+      },
       data: { releasedAt: now }
     });
     await tx.ticketCredential.updateMany({

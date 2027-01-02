@@ -8,11 +8,12 @@ import { sendEmail } from '@/features/email/delivery';
 import type { Transaction } from '@/features/workspace/data';
 import { input, recordId } from '@/features/workspace/validation';
 import { OperationError } from '@/server/entrypoint-policy';
-import { announceStock } from './alerts';
-import { activeHolds, capacityTransaction, lockCapacity } from './capacity';
+import { announceStock, queueStockAlerts } from './alerts';
+import { activeHolds, capacityNow, capacityTransaction, lockCapacity } from './capacity';
 import { emailCode, verifyCredential } from './credentials';
 import { confirmHold, createHold, releaseHold } from './holds';
 import { checkoutEmailReady, clientKey, openToVisitors, publicEvent, withinLimit } from './public';
+import { offerFreedPlaces } from './waitlist';
 
 const actor = { id: 'public-checkout', name: 'Public checkout' };
 const source = 'Public checkout';
@@ -59,8 +60,11 @@ async function mayRegister(
 function hold(slug: unknown, body: unknown, client: string | null, limit: number) {
   const data = input(holdBody, body);
   return capacityTransaction(async (tx) => {
-    const event = await openEvent(tx, slug);
-    await lockCapacity(tx, event.id);
+    const prior = await openEvent(tx, slug);
+    const event = await lockCapacity(tx, prior.id);
+    if (!event.publicCheckout || !['PUBLISHED', 'LIVE'].includes(event.status))
+      return unavailable();
+    const clock = await capacityNow(tx);
     const ticket = await tx.ticketType.findFirst({
       where: { id: data.ticketId, eventId: event.id }
     });
@@ -70,7 +74,7 @@ function hold(slug: unknown, body: unknown, client: string | null, limit: number
       (await tx.ticketHold.count({
         where: {
           clientKey: client,
-          ...activeHolds(new Date()),
+          ...activeHolds(clock),
           requestId: { not: data.requestId }
         }
       })) >= limit
@@ -85,7 +89,7 @@ function hold(slug: unknown, body: unknown, client: string | null, limit: number
     return {
       expiresAt: row.expiresAt.toISOString(),
       // The visitor's clock may be wrong, so the countdown starts from this.
-      expiresIn: Math.max(0, Math.round((row.expiresAt.getTime() - Date.now()) / 1000))
+      expiresIn: Math.max(0, Math.round((row.expiresAt.getTime() - clock.getTime()) / 1000))
     };
   });
 }
@@ -120,7 +124,8 @@ async function sendCode(slug: unknown, id: string, email: string, limit: number,
     const event = await openEvent(tx, slug);
     const row = await findHold(tx, event.id, id);
     if (row?.confirmedAt) return conflict('This reservation was already used.');
-    if (!row || row.releasedAt || row.expiresAt <= new Date()) return conflict(expired);
+    if (!row || row.releasedAt || row.expiredAt || row.expiresAt <= (await capacityNow(tx)))
+      return conflict(expired);
     return {
       eventId: event.id,
       subject: `Your code for ${event.name}`,
@@ -138,8 +143,11 @@ async function confirm(slug: unknown, body: unknown, limits: typeof checkoutLimi
   if (!(await withinLimit('checkout/code/' + id.toLowerCase(), limits.code, now))) throw tooMany();
   const key = emailKey(person.email);
   const mail = await capacityTransaction(async (tx): Promise<Mail> => {
-    const event = await openEvent(tx, slug);
-    await lockCapacity(tx, event.id);
+    const prior = await openEvent(tx, slug);
+    const event = await lockCapacity(tx, prior.id);
+    if (!event.publicCheckout || !['PUBLISHED', 'LIVE'].includes(event.status))
+      return unavailable();
+    const clock = await capacityNow(tx);
     const row = await findHold(tx, event.id, id);
     if (!row) return conflict(expired);
     const { ticket, ...held } = row;
@@ -166,7 +174,7 @@ async function confirm(slug: unknown, body: unknown, limits: typeof checkoutLimi
         return conflict('This reservation was already used.');
       return mailFor(issued.code, issued.ticket.name);
     }
-    if (held.releasedAt || held.expiresAt <= new Date()) return conflict(expired);
+    if (held.releasedAt || held.expiredAt || held.expiresAt <= clock) return conflict(expired);
     if (!openToVisitors(event, ticket)) return unavailable();
     const { attendee, saved } = await submittedAttendee(tx, actor, person, source);
     const occupied = await tx.ticketIssuance.findFirst({
@@ -177,7 +185,7 @@ async function confirm(slug: unknown, body: unknown, limits: typeof checkoutLimi
       // Send what they already hold, and answer as for anyone else, so the page reveals nothing.
       await tx.ticketHold.update({
         where: { id: held.id },
-        data: { confirmedAt: new Date(), issuanceId: occupied.id }
+        data: { confirmedAt: clock, issuanceId: occupied.id }
       });
       return mailFor(occupied.code, occupied.ticket.name);
     }
@@ -186,9 +194,10 @@ async function confirm(slug: unknown, body: unknown, limits: typeof checkoutLimi
       saved,
       source
     });
+    await queueStockAlerts(tx, event);
     return mailFor(issued.code);
   });
-  await announceStock(mail.eventId);
+  await announceStock(mail.eventId, false);
   await send(person.email, mail);
   return { status: 'sent' };
 }
@@ -196,12 +205,15 @@ async function confirm(slug: unknown, body: unknown, limits: typeof checkoutLimi
 function release(slug: unknown, body: unknown) {
   const data = input(releaseBody, body);
   return capacityTransaction(async (tx) => {
-    const event = await openEvent(tx, slug);
-    await lockCapacity(tx, event.id);
+    const prior = await openEvent(tx, slug);
+    const event = await lockCapacity(tx, prior.id);
     const row = await tx.ticketHold.findFirst({
       where: { eventId: event.id, requestId: data.requestId, source: 'PUBLIC' }
     });
-    if (row && !row.confirmedAt) await releaseHold(tx, row);
+    if (row && !row.confirmedAt) {
+      await releaseHold(tx, row);
+      await offerFreedPlaces(tx, event);
+    }
     return { status: 'released' };
   });
 }

@@ -1,4 +1,5 @@
 import 'server-only';
+import { capacityList } from '@/features/tickets/capacity-operations';
 import type { TicketForm, TicketRow } from '@/features/tickets/api';
 import {
   ticketDashboard,
@@ -303,6 +304,117 @@ const allocationErrors: [number, string][] = [
 ];
 
 const capacityOperations: Operation[] = [
+  {
+    id: 'list-capacity-movements',
+    title: 'List capacity movements',
+    method: 'GET',
+    path: '/events/{eventId}/capacity/movements',
+    access: 'read',
+    summary: 'Returns recent event capacity movements without attendee details.',
+    query: [
+      str('cursor', 'The nextCursor of the previous page.'),
+      str('scope', 'Reservation, Registration or Ticket stock.'),
+      str('reason', 'One reason, such as RESERVE, EXPIRE or RETAIN.'),
+      str('from', 'Only movements at or after this RFC 3339 time.'),
+      str('to', 'Only movements at or before this RFC 3339 time.')
+    ],
+    response: {
+      items: [
+        {
+          id: '218',
+          reason: 'RESERVE',
+          scope: 'Reservation',
+          heldDelta: 1,
+          committedDelta: 0,
+          retainedDelta: 0,
+          createdAt: '2027-03-12T12:00:00.000Z'
+        }
+      ],
+      nextCursor: null
+    },
+    run: ({ userId, params, query }) => capacityList(userId, params.eventId, 'movements', query)
+  },
+  {
+    id: 'list-waitlist-entries',
+    title: 'List waitlist entries',
+    method: 'GET',
+    path: '/events/{eventId}/waitlist-entries',
+    access: 'read',
+    summary: 'Returns event waitlist entries in queue order without contact details.',
+    query: [
+      str('cursor', 'The nextCursor of the previous page.'),
+      str('ticketTypeId', 'Only entries waiting for this ticket type.'),
+      str('status', 'WAITING, OFFERED, CLAIMED, EXPIRED or CANCELLED.')
+    ],
+    response: {
+      items: [
+        {
+          id: sample.entry,
+          revision: 0,
+          state: 'WAITING',
+          ticketName: 'Visitor pass',
+          joinedAt: '2027-03-12T12:00:00.000Z'
+        }
+      ],
+      nextCursor: null
+    },
+    run: ({ userId, params, query }) => capacityList(userId, params.eventId, 'waitlist', query)
+  },
+  ...(['offer', 'cancel'] as const).map((action): Operation => ({
+    id: action + '-waitlist-entry',
+    title: action === 'offer' ? 'Offer a waitlist place' : 'Cancel a waitlist entry',
+    method: 'POST',
+    path: '/events/{eventId}/waitlist-entries/{entryId}/' + action,
+    access: 'write',
+    summary:
+      action === 'offer'
+        ? 'Reserves the next eligible place and queues an offer.'
+        : 'Cancels a queued entry or releases its offered place.',
+    body: [
+      revision,
+      str('reason', 'The reason saved in activity history.', true),
+      str('requestId', 'A UUID for safely retrying this action.', true)
+    ],
+    example: {
+      body: { revision: 0, reason: 'A place became available', requestId: sample.requestId }
+    },
+    response: { id: sample.entry, state: action === 'offer' ? 'OFFERED' : 'CANCELLED' },
+    errors: [[409, 'The entry changed, or no offer can be made now.']],
+    run: ({ userId, params, body }) =>
+      updateTickets(userId, params.eventId, action + '-waitlist', {
+        ...(body as Body),
+        id: params.entryId
+      })
+  })),
+  {
+    id: 'release-retained-places',
+    title: 'Release retained places',
+    method: 'POST',
+    path: '/events/{eventId}/capacity/release-retained',
+    access: 'write',
+    summary: 'Releases selected places retained after registration cancellation.',
+    notes: ['Also needs the attendees:write permission.'],
+    body: [
+      list('registrationIds', 'Cancelled registrations whose places are still retained.', true),
+      str('reason', 'The reason saved in activity history.', true),
+      bool('confirm', 'Confirm that these places may go back on sale.', true),
+      str('requestId', 'A UUID for safely retrying this action.', true)
+    ],
+    example: {
+      body: {
+        registrationIds: [sample.registration],
+        reason: 'Release returned place',
+        confirm: true,
+        requestId: sample.requestId
+      }
+    },
+    response: { released: 1 },
+    errors: [[409, 'Some of the selected places are not retained.']],
+    run: ({ key, userId, params, body }) => {
+      needAttendees(key, 'write');
+      return updateTickets(userId, params.eventId, 'release-retained', body);
+    }
+  },
   {
     id: 'get-ticket-capacity',
     title: 'Get capacity',
@@ -773,6 +885,41 @@ export const ticketGroup: Group = {
           complimentary
         })) as Decision;
         return { id: result.id, status: result.status, code: result.code ?? null };
+      }
+    },
+    {
+      id: 'exchange-ticket',
+      title: 'Exchange a free ticket',
+      method: 'POST',
+      path: '/events/{eventId}/tickets/{ticketId}/exchange',
+      access: 'write',
+      summary: 'Replaces an issued free ticket atomically on its current registration.',
+      notes: [
+        'Also needs the attendees:write permission. The existing code stops working after the exchange commits.'
+      ],
+      body: [
+        str('targetTicketTypeId', 'The new free ticket type in this event.', true),
+        str('reason', 'The reason saved in activity history.', true),
+        str('requestId', 'A UUID for safely retrying the exchange.', true)
+      ],
+      example: {
+        body: {
+          targetTicketTypeId: sample.ticketType,
+          reason: 'Attendee requested another day',
+          requestId: sample.requestId
+        }
+      },
+      response: { id: sample.ticket, status: 'issued', code: ticketExample.code },
+      errors: [[409, 'The source ticket changed or the target has no capacity.']],
+      run: ({ key, userId, params, body }) => {
+        needAttendees(key, 'write');
+        const { targetTicketTypeId, reason, requestId } = body as Body;
+        return updateTickets(userId, params.eventId, 'exchange', {
+          id: params.ticketId,
+          ticketId: targetTicketTypeId,
+          reason,
+          requestId
+        });
       }
     },
     {

@@ -1,7 +1,14 @@
-import { salesDefaults } from '@/features/sales/defaults';
 import 'server-only';
 
+import { salesDefaults } from '@/features/sales/defaults';
+
 import { Prisma, type Event } from '@prisma/expoos-client';
+import {
+  assertHoldFootprints,
+  capacityTransaction,
+  keepWithinLimits,
+  lockCapacity
+} from '@/features/tickets/capacity';
 import { OperationError } from '@/server/entrypoint-policy';
 import {
   activeMembership,
@@ -70,6 +77,8 @@ async function auditValues(tx: Transaction, fields: EventFields, keys: (keyof Ev
 }
 
 async function requireActiveMember(tx: Transaction, id: string) {
+  // Waits for a removal in progress, which an edit under read committed would otherwise miss.
+  await tx.$queryRaw`SELECT id FROM "Membership" WHERE id = ${id} FOR SHARE`;
   const member = await tx.membership.findFirst({
     where: { organizationId, id, removedAt: null, user: { disabled: false } },
     select: { id: true }
@@ -124,9 +133,12 @@ export async function saveEvent(
     eventSchema,
     body
   );
-  return workspaceTransaction(async (tx) => {
+  return (id ? capacityTransaction : workspaceTransaction)(async (tx) => {
     const { member, previous } = id
-      ? await requireEventEditor(tx, userId, id)
+      ? await requireEventEditor(tx, userId, id).then(async () => {
+          await lockCapacity(tx, id);
+          return requireEventEditor(tx, userId, id);
+        })
       : { member: await requireManager(tx, userId), previous: undefined };
     if (previous && previous.revision !== revision)
       throw new OperationError(409, 'Event settings changed. Reload before editing.');
@@ -194,9 +206,14 @@ export async function saveEvent(
         409,
         'Archive active sponsorship packages before changing the event currency.'
       );
-    const saved = await tx.event.update({
-      where: { id: previous.id },
-      data: { ...data, revision: { increment: 1 } }
+    const saved = await keepWithinLimits(tx, previous.id, async () => {
+      const updated = await tx.event.update({
+        where: { id: previous.id },
+        data: { ...data, revision: { increment: 1 } }
+      });
+      if (before.startDate !== after.startDate || before.endDate !== after.endDate)
+        await assertHoldFootprints(tx, updated);
+      return updated;
     });
     await audit(tx, {
       ...entry(saved),

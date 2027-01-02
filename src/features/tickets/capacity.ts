@@ -1,5 +1,6 @@
 import 'server-only';
 import { Prisma, type Event, type TicketType } from '@prisma/expoos-client';
+import { OperationError } from '@/server/entrypoint-policy';
 import { conflict } from '@/features/attendees/common';
 import { isoDate, workspaceTransaction, type Transaction } from '@/features/workspace/data';
 import { availability } from './availability';
@@ -17,6 +18,7 @@ export const activeHolds = (now: Date) =>
   ({
     confirmedAt: null,
     releasedAt: null,
+    expiredAt: null,
     expiresAt: { gt: now }
   }) satisfies Prisma.TicketHoldWhereInput;
 
@@ -41,8 +43,36 @@ export const capacityTransaction = <T>(operation: (tx: Transaction) => Promise<T
   workspaceTransaction(operation, {
     isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
     maxWait: 15_000,
-    timeout: 15_000
+    timeout: 15_000,
+    attempts: 3
+  }).catch((error: unknown) => {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      ['P2024', 'P2028'].includes(error.code)
+    )
+      throw new OperationError(503, 'Capacity is busy. Retry shortly with the same request ID.');
+    throw error;
   });
+
+export async function capacityNow(tx: Transaction) {
+  const [row] = await tx.$queryRaw<
+    { now: Date }[]
+  >`SELECT clock_timestamp()::timestamptz(3) AS now`;
+  return row.now;
+}
+
+export function footprint(event: Event, ticket: TicketType) {
+  const validFrom = isoDate(ticket.validFrom);
+  const validThrough = isoDate(ticket.validThrough);
+  return {
+    ticketId: ticket.id,
+    allocationId: ticket.allocationId,
+    validFrom,
+    validThrough,
+    days: placeDays(eventDays(event.startDate, event.endDate), validFrom, validThrough),
+    units: 1
+  };
+}
 
 export async function eventLimits(tx: Transaction, event: Event) {
   const overrides = await tx.eventDayCapacity.findMany({ where: { eventId: event.id } });
@@ -68,13 +98,14 @@ type Counted = {
   validFrom: string | null;
   validThrough: string | null;
   count: number;
+  days?: string[] | null;
 };
 
 function places(rows: Counted[], limits: Limits, fallback: string | null): Place[] {
   const days = limits.days.map(({ day }) => day);
   return rows.map((row) => ({
     allocationId: row.hasTicket ? row.allocationId : fallback,
-    days: placeDays(days, row.validFrom || null, row.validThrough || null),
+    days: row.days ?? placeDays(days, row.validFrom || null, row.validThrough || null),
     count: row.count
   }));
 }
@@ -107,13 +138,16 @@ export async function takenPlaces(
     WHERE r."eventId" = ${eventId} AND r."releasedAt" IS NULL AND r.id <> ${withoutRegistration}
     GROUP BY 1, 2, 3, 4`;
   const held = await tx.$queryRaw<Counted[]>`
-    SELECT true AS "hasTicket", t."allocationId",
+    SELECT true AS "hasTicket",
+           CASE WHEN h.footprint IS NULL THEN t."allocationId" ELSE h.footprint->>'allocationId' END AS "allocationId",
            to_char(t."validFrom", 'YYYY-MM-DD') AS "validFrom",
-           to_char(t."validThrough", 'YYYY-MM-DD') AS "validThrough", count(*)::int AS count
+           to_char(t."validThrough", 'YYYY-MM-DD') AS "validThrough",
+           CASE WHEN h.footprint IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(h.footprint->'days')) END AS days,
+           count(*)::int AS count
     FROM "TicketHold" h JOIN "TicketType" t ON t.id = h."ticketId"
     WHERE h."eventId" = ${eventId} AND h."confirmedAt" IS NULL AND h."releasedAt" IS NULL
-      AND h."expiresAt" > ${now}
-    GROUP BY 2, 3, 4`;
+      AND h."expiredAt" IS NULL AND h."expiresAt" > ${now}
+    GROUP BY 2, 3, 4, 5`;
   return {
     registered: places(registered, limits, fallback),
     held: places(held, limits, fallback)
@@ -174,9 +208,22 @@ export function placeChecker(
 type Claimant = { now?: Date; registrationId?: string | null };
 
 /** Gives back the places and inventory kept after cancellations, for one attendee or all. */
-export async function releaseKept(tx: Transaction, eventId: string, attendeeId?: string) {
+export async function releaseKept(
+  tx: Transaction,
+  eventId: string,
+  attendeeId?: string,
+  registrationIds?: string[]
+) {
+  await lockCapacity(tx, eventId);
+  const now = await capacityNow(tx);
   const rows = await tx.attendeeRegistration.findMany({
-    where: { eventId, attendeeId, cancelledAt: { not: null }, releasedAt: null },
+    where: {
+      eventId,
+      attendeeId,
+      id: registrationIds ? { in: registrationIds } : undefined,
+      cancelledAt: { not: null },
+      releasedAt: null
+    },
     select: { id: true }
   });
   if (!rows.length) return 0;
@@ -187,7 +234,7 @@ export async function releaseKept(tx: Transaction, eventId: string, attendeeId?:
   });
   await tx.attendeeRegistration.updateMany({
     where: { id: { in: ids } },
-    data: { releasedAt: new Date() }
+    data: { releasedAt: now }
   });
   return rows.length;
 }
@@ -197,9 +244,10 @@ export async function claimTicket(
   tx: Transaction,
   eventId: string,
   ticket: TicketType,
-  { now = new Date(), registrationId }: Claimant = {}
+  { now: sampled, registrationId }: Claimant = {}
 ) {
   const event = await lockCapacity(tx, eventId);
+  const now = sampled ?? (await capacityNow(tx));
   const full = await placeChecker(tx, event, now, registrationId)(ticket);
   const taken = (await issuedCount(tx, ticket.id)) + (await heldCount(tx, ticket.id, now));
   return { event, state: availability(event, ticket, taken, full, now), taken, full };
@@ -208,7 +256,7 @@ export async function claimTicket(
 /** Locks the event and refuses a new registration that does not fit. */
 export async function claimSeat(tx: Transaction, eventId: string, ticket?: Entitlement) {
   const event = await lockCapacity(tx, eventId);
-  const full = await placeChecker(tx, event, new Date())(ticket);
+  const full = await placeChecker(tx, event, await capacityNow(tx))(ticket);
   if (full) conflict(full + '.');
 }
 
@@ -226,10 +274,37 @@ export async function keepWithinLimits<T>(
   change: () => Promise<T>
 ) {
   await lockCapacity(tx, eventId);
-  const now = new Date();
+  const now = await capacityNow(tx);
   const was = await everyOverflow(tx, eventId, now);
   const result = await change();
   const broken = worsened(was, await everyOverflow(tx, eventId, now));
   if (broken) conflict(`More places are taken or set aside than ${broken.limit} allows.`);
   return result;
+}
+
+export function holdFootprintMatches(
+  saved: Prisma.JsonValue,
+  current: ReturnType<typeof footprint>
+) {
+  if (saved === null) return true;
+  if (typeof saved !== 'object' || Array.isArray(saved)) return false;
+  return (
+    saved.ticketId === current.ticketId &&
+    saved.allocationId === current.allocationId &&
+    saved.validFrom === current.validFrom &&
+    saved.validThrough === current.validThrough &&
+    saved.units === current.units &&
+    JSON.stringify(saved.days) === JSON.stringify(current.days)
+  );
+}
+
+export async function assertHoldFootprints(tx: Transaction, event: Event, ticketId?: string) {
+  const holds = await tx.ticketHold.findMany({
+    where: { eventId: event.id, ticketId, ...activeHolds(await capacityNow(tx)) },
+    include: { ticket: true }
+  });
+  for (const hold of holds) {
+    if (!holdFootprintMatches(hold.footprint, footprint(event, hold.ticket)))
+      conflict('This change affects live reservations. Wait for them to finish or expire.');
+  }
 }
